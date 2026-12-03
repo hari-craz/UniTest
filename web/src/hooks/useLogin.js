@@ -29,8 +29,8 @@ export function useLogin() {
     const regNo = rawReg.trim().toUpperCase();
     const payload = await authApi.studentLogin(regNo, password, orgSlug);
     const info = { regNo, token: payload.token, name: payload?.student?.name || regNo };
-    if (payload.mustChangePassword) return { mustChangePassword: true, pending: info };
     remember.set('unitest_org', payload?.org?.slug || orgSlug);
+    if (payload.mustChangePassword) return { mustChangePassword: true, pending: info };
     finishStudent(info);
     return { mustChangePassword: false };
   }, [finishStudent]);

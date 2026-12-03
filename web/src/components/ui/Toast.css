@@ -9,7 +9,7 @@
 .toast-error .icon { color: #FF9C92; }
 .toast-info .icon { color: #9EC5FF; }
 .toast-msg { flex: 1; font-size: .92rem; line-height: 1.45; word-break: break-word; }
-.toast-x { display: grid; place-items: center; width: 28px; height: 28px; margin: -2px 0; background: transparent; border: 0; border-radius: 8px; color: inherit; opacity: .7; }
+.toast-x { display: grid; place-items: center; width: 44px; height: 44px; margin: -10px -6px -10px 0; background: transparent; border: 0; border-radius: 8px; color: inherit; opacity: .7; }
 .toast-x:hover { opacity: 1; background: rgba(255,255,255,.1); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
 @media (max-width: 600px) { .toast-region { right: 16px; left: 16px; width: auto; bottom: 80px; } }

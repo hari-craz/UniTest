@@ -4397,7 +4397,7 @@ app.post('/student/notes', requireAuth('student'), enforceOrgStorage, upload.arr
         writeFileToStorage(file.folderPath, file.storedName, file.data);
         await client.query(
           `INSERT INTO uploads (stored_name, original_name, mime_type, size_bytes, file_url, folder_path, owner_reg_no, upload_kind, subject_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'personal_note', NULL)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'personal_note', NULL)
            ON CONFLICT (stored_name)
            DO UPDATE SET original_name = EXCLUDED.original_name,
                          mime_type = EXCLUDED.mime_type,
@@ -4407,7 +4407,7 @@ app.post('/student/notes', requireAuth('student'), enforceOrgStorage, upload.arr
                          owner_reg_no = EXCLUDED.owner_reg_no,
                          upload_kind = EXCLUDED.upload_kind,
                          subject_id = EXCLUDED.subject_id`,
-          [file.storedName, file.originalName, file.mimeType, file.size, file.url, file.folderPath, file.data, regNo]
+          [file.storedName, file.originalName, file.mimeType, file.size, file.url, file.folderPath, regNo]
         );
       }
       await client.query('COMMIT');

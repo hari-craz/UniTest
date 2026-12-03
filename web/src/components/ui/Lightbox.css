@@ -1,0 +1,7 @@
+.lb { position: fixed; inset: 0; z-index: 980; display: grid; place-items: center; padding: 24px; background: rgba(10, 11, 14, .88); animation: modal-fade .15s ease; }
+.lb img { max-width: min(96vw, 1200px); max-height: 88dvh; object-fit: contain; border-radius: var(--r-2); }
+.lb-btn { position: absolute; display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; border: 0; background: rgba(255,255,255,.14); color: #fff; }
+.lb-btn:hover { background: rgba(255,255,255,.26); }
+.lb-close { top: 16px; right: 16px; } .lb-prev { left: 16px; } .lb-next { right: 16px; }
+.lb-prev, .lb-next { top: 50%; transform: translateY(-50%); }
+.lb-count { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); padding: 6px 14px; border-radius: 999px; background: rgba(255,255,255,.14); color: #fff; font-size: .85rem; font-weight: 600; }

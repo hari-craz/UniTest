@@ -3,7 +3,9 @@ import { Route, Routes } from 'react-router-dom';
 import { CommandPaletteProvider } from './components/ui/CommandPalette.jsx';
 import PageFallback from './components/ui/PageFallback.jsx';
 import ScrollManager from './components/ScrollManager.jsx';
-import { RedirectIfSignedIn, RequireSplash } from './components/RouteGuards.jsx';
+import SessionWatcher from './components/SessionWatcher.jsx';
+import AppShell from './components/layout/AppShell.jsx';
+import { RedirectIfSignedIn, RequireRole, RequireSplash } from './components/RouteGuards.jsx';
 
 const Splash = lazy(() => import('./pages/Splash.jsx'));
 const Login = lazy(() => import('./pages/Login.jsx'));
@@ -12,6 +14,11 @@ const StaffLogin = lazy(() => import('./pages/StaffLogin.jsx'));
 const AdminLogin = lazy(() => import('./pages/AdminLogin.jsx'));
 const PlatformLogin = lazy(() => import('./pages/PlatformLogin.jsx'));
 const Signup = lazy(() => import('./pages/Signup.jsx'));
+const StudentScope = lazy(() => import('./pages/student/StudentScope.jsx'));
+const SubmitPage = lazy(() => import('./pages/student/SubmitPage.jsx'));
+const ResultsPage = lazy(() => import('./pages/student/ResultsPage.jsx'));
+const MessagesPage = lazy(() => import('./pages/student/MessagesPage.jsx'));
+const ProfilePage = lazy(() => import('./pages/student/ProfilePage.jsx'));
 const NotFound = lazy(() => import('./pages/NotFound.jsx'));
 
 // Public sign-in pages: splash gate once per tab, and skip straight to the app if a session is still valid.
@@ -21,6 +28,7 @@ export default function App() {
   return (
     <CommandPaletteProvider>
       <ScrollManager />
+      <SessionWatcher />
       <Suspense fallback={<PageFallback />}>
         <Routes>
           <Route path="/" element={<Splash />} />
@@ -33,6 +41,14 @@ export default function App() {
             path="/platform/login"
             element={<RedirectIfSignedIn roles={['platform']}><PlatformLogin /></RedirectIfSignedIn>}
           />
+          <Route path="/student" element={<RequireRole role="student"><AppShell role="student" /></RequireRole>}>
+            <Route element={<StudentScope />}>
+              <Route index element={<SubmitPage />} />
+              <Route path="results" element={<ResultsPage />} />
+              <Route path="messages" element={<MessagesPage />} />
+              <Route path="profile" element={<ProfilePage />} />
+            </Route>
+          </Route>
           <Route path="*" element={<NotFound />} />
         </Routes>
       </Suspense>

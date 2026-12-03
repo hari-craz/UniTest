@@ -1,7 +1,7 @@
-import { useId } from 'react';
+import { forwardRef, useId } from 'react';
 
 /** Label + control + error wiring in one place. `as` = 'input' | 'select' | 'textarea'. */
-export default function FormField({ label, error, hint, as: Tag = 'input', className = '', children, ...rest }) {
+const FormField = forwardRef(function FormField({ label, error, hint, as: Tag = 'input', className = '', children, ...rest }, ref) {
   const id = useId();
   const cls = Tag === 'select' ? 'select' : Tag === 'textarea' ? 'textarea' : 'input';
   return (
@@ -9,6 +9,7 @@ export default function FormField({ label, error, hint, as: Tag = 'input', class
       <label htmlFor={id}>{label}</label>
       <Tag
         id={id}
+        ref={ref}
         className={cls}
         aria-invalid={error ? 'true' : undefined}
         aria-describedby={error ? `${id}-err` : hint ? `${id}-hint` : undefined}
@@ -20,4 +21,6 @@ export default function FormField({ label, error, hint, as: Tag = 'input', class
       {error && <span id={`${id}-err`} className="field-error" role="alert">{error}</span>}
     </div>
   );
-}
+});
+
+export default FormField;

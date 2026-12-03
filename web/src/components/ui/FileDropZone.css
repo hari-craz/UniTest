@@ -1,0 +1,6 @@
+.dz-wrap { display: grid; gap: 6px; }
+.dz { display: grid; justify-items: center; gap: 4px; width: 100%; padding: 28px 16px; background: var(--surface); border: 1.5px dashed var(--line-strong); border-radius: var(--r-3); text-align: center; transition: border-color .15s, background .15s; }
+.dz:hover, .dz.over { border-color: var(--accent); background: var(--accent-soft); }
+.dz.bad { border-color: var(--danger); }
+.dz-icon { display: grid; place-items: center; width: 44px; height: 44px; margin-bottom: 6px; border-radius: var(--r-2); background: var(--accent-soft); color: var(--accent-text); }
+.dz-formats { margin-top: 6px; font-size: .75rem; font-weight: 600; letter-spacing: .04em; color: var(--muted); }

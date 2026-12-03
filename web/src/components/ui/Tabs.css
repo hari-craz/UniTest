@@ -1,0 +1,10 @@
+.tabs { display: flex; gap: 6px; padding: 4px; background: var(--surface-2); border-radius: var(--r-pill); width: fit-content; max-width: 100%; }
+.tabs.scroll { overflow-x: auto; scrollbar-width: none; }
+.tabs.scroll::-webkit-scrollbar { display: none; }
+.tab-btn { flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 18px; background: transparent; border: 0; border-radius: var(--r-pill); color: var(--muted); font-weight: 600; font-size: .92rem; white-space: nowrap; transition: background .15s, color .15s; }
+.tab-btn:hover { color: var(--ink); }
+.tab-btn.on { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-1); }
+.tab-count { min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: .72rem; line-height: 20px; text-align: center; }
+.tab-panel { margin-top: 24px; animation: tab-in .25s var(--ease); }
+@keyframes tab-in { from { opacity: 0; transform: translateY(6px); } }
+@media (max-width: 600px) { .tabs { width: 100%; border-radius: var(--r-2); } }

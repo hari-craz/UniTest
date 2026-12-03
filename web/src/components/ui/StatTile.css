@@ -4,3 +4,9 @@
 .stat-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: var(--r-1); background: var(--accent-soft); color: var(--accent-text); }
 .stat-value { font: 700 2rem/1.1 var(--font-head); letter-spacing: -0.02em; }
 .stat-hint { font-size: .82rem; }
+@media (max-width: 600px) {
+  .stat { padding: 12px; gap: 4px; }
+  .stat-icon { display: none; }
+  .stat-value { font-size: 1.5rem; }
+  .stat-label { font-size: .75rem; }
+}
