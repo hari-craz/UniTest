@@ -267,11 +267,13 @@ function initUnifiedForm() {
     }
 
     const regCandidate = rawId.toUpperCase();
+    const orgSlug = document.getElementById('loginOrg').value.trim().toLowerCase();
 
+    let orgCodeMissing = false;
     try {
       // Always try student auth first and rely on server-side validation.
       try {
-        const payload = await apiStudentLogin(regCandidate, pw);
+        const payload = await apiStudentLogin(regCandidate, pw, orgSlug);
 
         if (payload.mustChangePassword) {
           pendingRegNo = regCandidate;
@@ -282,24 +284,35 @@ function initUnifiedForm() {
           return;
         }
 
+        rememberOrg(payload?.org?.slug || orgSlug);
         setStudentSession(regCandidate, payload.token, payload?.student?.name || regCandidate);
         sessionStorage.removeItem('chemtest_staff');
         sessionStorage.removeItem('chemtest_superadmin');
         showToast('👋 Welcome, ' + (payload?.student?.name || regCandidate) + '!', 'ok top');
         setTimeout(() => window.location.href = 'index.html', 700);
         return;
-      } catch (_studentErr) {
-        // Fall through to staff/super-admin auth.
+      } catch (studentErr) {
+        if (studentErr?.code === 'ORG_SUSPENDED') {
+          pwErr.textContent = studentErr.message;
+          return;
+        }
+        // Without an institution code a student login cannot be resolved once several
+        // organizations exist; remember that, but still try staff/super-admin auth
+        // (staff emails identify their organization on their own).
+        orgCodeMissing = studentErr?.code === 'ORG_REQUIRED';
       }
 
       const payload = await apiStaffLogin(rawId.toLowerCase(), pw);
       const role = String(payload?.staff?.role || '').toLowerCase();
 
-      if (/super\s*admin/.test(role) || role === 'superadmin') {
+      if (payload.isAdmin || /super\s*admin/.test(role) || role === 'superadmin') {
         setSuperAdminSession({
           email: payload.staff.email,
           name: payload.staff.name,
           role: payload.staff.role,
+          roleKey: payload.staff.roleKey,
+          permissions: payload.permissions || [],
+          org: payload.org || null,
           token: payload.token,
         });
         sessionStorage.removeItem('chemtest_staff');
@@ -320,8 +333,12 @@ function initUnifiedForm() {
       showToast('👋 Welcome, ' + payload.staff.name + '!', 'ok top');
       setTimeout(() => window.location.href = 'staff-dashboard.html', 700);
     } catch (_err) {
+      if (orgCodeMissing) {
+        document.getElementById('loginOrgErr').textContent = 'Students: enter your institution code';
+        document.getElementById('loginOrg').focus();
+      }
       pwErr.textContent = 'Invalid credentials';
-      showToast('❌ Invalid username or password', 'bad');
+      showToast(orgCodeMissing ? '❌ Check your credentials or institution code' : '❌ Invalid username or password', 'bad');
     }
   });
 }
@@ -414,13 +431,37 @@ function setSuperAdminSession(admin) {
   }));
 }
 
-async function apiStudentLogin(regNo, password) {
+function rememberOrg(slug) {
+  try { if (slug) localStorage.setItem('unitest_org', slug); } catch (_e) { /* storage unavailable */ }
+}
+
+function initOrgField() {
+  const field = document.getElementById('loginOrg');
+  if (!field) return;
+  let saved = '';
+  try { saved = localStorage.getItem('unitest_org') || ''; } catch (_e) { /* ignore */ }
+  const fromUrl = new URLSearchParams(window.location.search).get('org');
+  field.value = (fromUrl || saved || '').toLowerCase();
+}
+document.addEventListener('DOMContentLoaded', initOrgField);
+document.addEventListener('DOMContentLoaded', () => {
+  fetch('/api/orgs/config').then((r) => (r.ok ? r.json() : null)).then((cfg) => {
+    if (cfg?.selfSignup) document.getElementById('signupHint').hidden = false;
+  }).catch(() => { /* signup link is optional */ });
+});
+
+async function apiStudentLogin(regNo, password, orgSlug) {
   const res = await fetch('/api/auth/student/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ regNo, password }),
+    body: JSON.stringify({ regNo, password, orgSlug: orgSlug || undefined }),
   });
-  if (!res.ok) throw new Error('Student login failed');
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    const err = new Error(body?.error || 'Student login failed');
+    err.code = body?.code;
+    throw err;
+  }
   return res.json();
 }
 

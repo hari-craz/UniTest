@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Platform Console - Unitest</title>
+  <meta name="robots" content="noindex" />
+  <link rel="stylesheet" href="platform.css?v=20261203a" />
+</head>
+<body>
+  <header class="top">
+    <h1>Unitest Platform Console</h1>
+    <div class="actions"><span id="who" style="color:var(--muted)"></span><button class="ghost small" id="logout" type="button">Sign out</button></div>
+  </header>
+  <main>
+    <section class="card"><div class="stats" id="stats"></div></section>
+
+    <section class="card">
+      <h2>Organizations</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Name</th><th>Code</th><th>Plan</th><th>Students</th><th>Staff</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody id="orgs"></tbody>
+      </table></div>
+      <p class="msg" id="orgMsg" role="status"></p>
+    </section>
+
+    <section class="card">
+      <h2>Create organization</h2>
+      <form class="grid" id="createForm" novalidate>
+        <label>Name<input id="cName" required /></label>
+        <label>Code (login slug)<input id="cSlug" required placeholder="my-college" pattern="[a-z0-9][a-z0-9-]{1,38}[a-z0-9]" /></label>
+        <label>Plan<select id="cPlan"></select></label>
+        <label>Owner name<input id="cOwnerName" required /></label>
+        <label>Owner email<input id="cOwnerEmail" type="email" required /></label>
+        <label>Owner password (min 8)<input id="cOwnerPw" type="password" minlength="8" required autocomplete="new-password" /></label>
+        <button type="submit">Create</button>
+      </form>
+      <p class="msg" id="createMsg" role="status"></p>
+    </section>
+
+    <section class="card">
+      <h2>Plans</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Key</th><th>Name</th><th>Max students</th><th>Max staff</th><th>Storage (GB)</th><th></th></tr></thead>
+        <tbody id="plans"></tbody>
+      </table></div>
+      <p class="msg" style="color:var(--muted)">Leave a limit empty for unlimited. Changes apply to every organization on the plan immediately.</p>
+      <p class="msg" id="planMsg" role="status"></p>
+    </section>
+  </main>
+  <script src="platform.js?v=20261203a"></script>
+</body>
+</html>

@@ -13,6 +13,21 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: unitest
+          POSTGRES_PASSWORD: unitest
+          POSTGRES_DB: unitest
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U unitest" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
     defaults:
       run:
         working-directory: api
@@ -32,8 +47,17 @@ jobs:
 
       - name: Syntax check API files
         run: |
-          node --check server.js
-          node --check lib/auth-utils.js
+          for f in server.js lib/*.js middleware/*.js routes/*.js db/*.js config/*.js; do node --check "$f"; done
+
+      - name: Multi-tenancy and RBAC integration tests (real Postgres + Redis)
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: "5432"
+          DB_NAME: unitest
+          DB_USER: unitest
+          DB_PASSWORD: unitest
+          REDIS_URL: redis://127.0.0.1:6379
+        run: npm run test:saas
 
   compose-check:
     runs-on: ubuntu-latest

@@ -59,6 +59,7 @@ function initForm() {
     e.preventDefault();
     const regNo = document.getElementById('regNo').value.trim().toUpperCase();
     const pw = document.getElementById('password').value;
+    const orgSlug = document.getElementById('orgSlug').value.trim().toLowerCase();
 
     if (!pw) {
       document.getElementById('pwErr').textContent = 'Enter your password';
@@ -77,7 +78,7 @@ function initForm() {
       const res = await fetch('/api/auth/student/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ regNo, password: pw }),
+        body: JSON.stringify({ regNo, password: pw, orgSlug: orgSlug || undefined }),
       });
       if (!res.ok) {
         let msg = 'Invalid credentials';
@@ -106,6 +107,7 @@ function initForm() {
       btn.querySelector('.btn-text').hidden = false;
       btn.querySelector('.btn-loader').hidden = true;
     }
+    try { if (orgSlug || payload?.org?.slug) localStorage.setItem('unitest_org', payload?.org?.slug || orgSlug); } catch (_e) { /* ignore */ }
     document.getElementById('pwErr').textContent = '';
     document.getElementById('password').classList.remove('err-border');
 
@@ -228,3 +230,13 @@ function showToast(msg, type = 'info') {
   el.textContent = msg; el.className = `toast ${type} show`;
   clearTimeout(_t); _t = setTimeout(() => el.classList.remove('show'), 3500);
 }
+
+
+// Pre-fill the institution code from ?org=… or the last successful login.
+(() => {
+  const field = document.getElementById('orgSlug');
+  if (!field) return;
+  let saved = '';
+  try { saved = localStorage.getItem('unitest_org') || ''; } catch (_e) { /* ignore */ }
+  field.value = (new URLSearchParams(window.location.search).get('org') || saved || '').toLowerCase();
+})();

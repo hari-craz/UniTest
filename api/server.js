@@ -32,14 +32,14 @@ const {
   listFilesRecursively, cleanupUploadDiskCopies: _cleanupUploadDiskCopies,
 } = require('./lib/storage');
 const { writeAuditLog: _writeAuditLog } = require('./lib/audit');
-const {
-  isSuperAdminSession, defaultPermissionsForRole,
-  getStaffPermissions: _getStaffPermissions,
-  hasPermission: _hasPermission,
-} = require('./lib/permissions');
+const { loadStaffPermissions } = require('./lib/rbac');
+const { runInTenant, runAsSystem, currentOrgId, createTenantPool } = require('./lib/tenant');
+const { HttpError, createOrgService } = require('./lib/orgs');
+const { applyTenancyMigration } = require('./db/tenancy');
+const { registerSaasRoutes, ADMIN_CONSOLE_PERMISSIONS } = require('./routes/saas');
 const { createSessionManager, redisSessionKeyPrefix } = require('./lib/session');
 const { createAuthMiddleware } = require('./middleware/auth');
-const { createLoginRateLimitMiddleware } = require('./middleware/rate-limit');
+const { createLoginRateLimitMiddleware, loginLimiterKey } = require('./middleware/rate-limit');
 const { createSecurityMiddleware } = require('./middleware/security');
 const { createPool } = require('./db/pool');
 
@@ -53,6 +53,7 @@ const {
   staffDefaultEmail, staffDefaultPassword, staffDefaultName, staffDefaultRole,
   superAdminDefaultEmail, superAdminDefaultPassword, superAdminDefaultName, superAdminDefaultRole,
   uhvStaffEmail, uhvStaffPassword, uhvStaffName, uhvStaffRole,
+  defaultOrgSlug, defaultOrgName, allowSelfSignup, platformAdminEmail, platformAdminPassword, platformAdminName,
 } = env;
 
 // ── App & Core Dependencies ─────────────────────────────────────────────────
@@ -60,7 +61,12 @@ const app = express();
 const authUtils = createAuthUtils({ authPepper, passwordHashRounds, crypto, bcrypt });
 const { isBcryptHash } = authUtils;
 const redisClient = createClient({ url: redisUrl });
-const pool = createPool({ dbHost, dbPort, dbName, dbUser, dbPassword });
+// ownerPool connects as the schema owner and is used ONLY for migrations/DDL.
+// `pool` is the tenant-aware wrapper: every query runs as a non-privileged role
+// with row-level security scoped to the current organization (see lib/tenant.js).
+const ownerPool = createPool({ dbHost, dbPort, dbName, dbUser, dbPassword });
+const pool = createTenantPool(ownerPool);
+const orgService = createOrgService(pool);
 
 // ── Bound wrappers (preserve original call signatures used throughout) ───────
 const writeAuditLog = (opts) => _writeAuditLog(pool, opts);
@@ -69,8 +75,6 @@ const signFileAccessSignature = (fileName, exp) => _signFileAccessSignature(file
 const verifyFileAccessSignature = (fileName, exp, sig) => _verifyFileAccessSignature(fileUrlSigningSecret, fileName, exp, sig);
 const createSignedFileUrl = (storedName, ttlMs) => _createSignedFileUrl(fileUrlSigningSecret, storedName, ttlMs);
 const cleanupUploadDiskCopies = (fileNames) => _cleanupUploadDiskCopies(uploadDir, fileNames);
-const getStaffPermissions = (email, role) => _getStaffPermissions(pool, email, role);
-const hasPermission = (session, key) => _hasPermission(pool, session, key);
 
 // ── Session Manager ──────────────────────────────────────────────────────────
 const sessionManager = createSessionManager({
@@ -78,11 +82,11 @@ const sessionManager = createSessionManager({
 });
 const {
   createSession, resolveSessionByToken, getSessionFromRequest,
-  getLiveSessionsSnapshot, writeLegacySessionSnapshot, restoreLegacySessionSnapshotToRedis,
+  getLiveSessionsSnapshot, revokeSessions, writeLegacySessionSnapshot, restoreLegacySessionSnapshotToRedis,
 } = sessionManager;
 
 // ── Auth & Security Middleware ───────────────────────────────────────────────
-const { requireAuth, requireSuperAdmin } = createAuthMiddleware(sessionManager);
+const { requireAuth, requirePermission, requirePlatformAdmin } = createAuthMiddleware({ sessionManager, pool, orgService });
 const loginRateLimitMiddleware = createLoginRateLimitMiddleware(redisClient);
 
 app.use(createSecurityMiddleware());
@@ -98,12 +102,14 @@ app.get('/files/:name', async (req, res, next) => {
   }
 
   try {
-    const dbResult = await pool.query(
-      `SELECT stored_name, mime_type, original_name, owner_reg_no, subject_id, upload_kind, folder_path
+    // Stored names are globally unique; find the owning org first, then do every
+    // further check inside that organization's tenant context.
+    const dbResult = await runAsSystem(() => pool.query(
+      `SELECT org_id, stored_name, mime_type, original_name, owner_reg_no, subject_id, upload_kind, folder_path
        FROM uploads
        WHERE stored_name = $1`,
       [safeName]
-    );
+    ));
 
     if (!dbResult.rows.length) {
       return res.status(404).json({ error: 'File not found' });
@@ -124,7 +130,10 @@ app.get('/files/:name', async (req, res, next) => {
       if (!ok) return res.status(401).json({ error: 'Unauthorized' });
     } else {
       if (!session) return res.status(401).json({ error: 'Unauthorized' });
-      const canRead = await canReadUploadRecord(session, row);
+      if (session.role === 'platform' || Number(session.orgId) !== Number(row.org_id)) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      const canRead = await runInTenant(row.org_id, () => canReadUploadRecord(session, row));
       if (!canRead) return res.status(403).json({ error: 'Forbidden' });
     }
 
@@ -171,7 +180,7 @@ async function canReadUploadRecord(session, uploadRow) {
   }
 
   if (session.role === 'staff') {
-    if (isSuperAdminSession(session)) return true;
+    if ((await loadStaffPermissions(pool, session)).has('data.view_all')) return true;
     const subjectId = Number(uploadRow.subject_id);
     if (!Number.isFinite(subjectId) || subjectId <= 0) return false;
 
@@ -267,6 +276,16 @@ async function cleanupOrphanedUploadFiles() {
   };
 }
 
+// Reject uploads that would push the organization past its plan's storage allowance.
+async function enforceOrgStorage(req, _res, next) {
+  try {
+    await orgService.assertWithinLimit(req.auth.orgId, 'storageBytes', Number(req.headers['content-length'] || 0));
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
@@ -315,8 +334,8 @@ async function recordStudentPasswordHistory(db, { regNo, passwordHash, source, c
 // Session functions (createSession, resolveSessionByToken, getSessionFromRequest)
 // — imported from ./lib/session via sessionManager
 
-// Auth middleware (requireAuth, requireSuperAdmin, isSuperAdminSession)
-// — imported from ./middleware/auth and ./lib/permissions
+// Auth middleware (requireAuth, requirePermission, requirePlatformAdmin)
+// — imported from ./middleware/auth; RBAC catalog lives in ./lib/rbac
 
 // Rate limiting (loginRateLimitMiddleware)
 // — imported from ./middleware/rate-limit
@@ -344,15 +363,16 @@ async function buildSubjectCodeFromName(name) {
   return `${base}_${Date.now()}`;
 }
 
-// Permissions (defaultPermissionsForRole, getStaffPermissions, hasPermission)
-// — imported from ./lib/permissions with bound wrappers
-
 // Audit logging (writeAuditLog)
 // — imported from ./lib/audit with bound wrapper
 
 async function getDefaultSubjectId() {
-  const result = await pool.query(`SELECT id FROM subjects WHERE code = 'CHEMISTRY' LIMIT 1`);
-  if (!result.rows.length) throw new Error('Default subject CHEMISTRY not found');
+  // Legacy deployments use CHEMISTRY; other organizations fall back to their first active subject.
+  const result = await pool.query(
+    `SELECT id FROM subjects WHERE is_active = TRUE
+     ORDER BY (code = 'CHEMISTRY') DESC, id ASC LIMIT 1`
+  );
+  if (!result.rows.length) throw new HttpError(400, 'No subjects are configured for this organization yet', 'NO_SUBJECTS');
   return Number(result.rows[0].id);
 }
 
@@ -416,7 +436,7 @@ async function upsertStudentQuota(regNo) {
   await pool.query(
     `INSERT INTO student_storage_quotas (reg_no, quota_bytes, used_bytes, updated_at)
      VALUES ($1, $2, $3, NOW())
-     ON CONFLICT (reg_no)
+     ON CONFLICT (org_id, reg_no)
      DO UPDATE SET quota_bytes = EXCLUDED.quota_bytes,
                    used_bytes = EXCLUDED.used_bytes,
                    updated_at = NOW()`,
@@ -426,6 +446,21 @@ async function upsertStudentQuota(regNo) {
 }
 
 
+
+// Row-level security scopes these DELETEs to the current organization. (TRUNCATE would
+// ignore RLS and wipe every tenant, so the app role is deliberately not granted it.)
+const ORG_DATA_DELETE_ORDER = [
+  'qa_messages', 'qa_threads', 'student_message_reads', 'student_staff_subject_assignments',
+  'student_subject_assignments', 'staff_subject_assignments', 'submissions', 'official_materials',
+  'broadcast_messages', 'student_storage_quotas', 'student_password_history', 'student_auth',
+  'students', 'subjects',
+];
+
+async function deleteOrganizationData(client) {
+  for (const table of ORG_DATA_DELETE_ORDER) {
+    await client.query(`DELETE FROM ${table}`);
+  }
+}
 
 async function readTableForBackup(tableName) {
   const result = await pool.query(`SELECT * FROM ${tableName}`);
@@ -458,6 +493,15 @@ app.get('/health', async (_req, res) => {
   }
 });
 
+// Resolve which organization a student is signing in to. Legacy single-institution
+// clients send no code; that only works while exactly one organization exists.
+async function resolveLoginOrg(orgSlug) {
+  const slug = String(orgSlug || '').trim().toLowerCase();
+  if (slug) return orgService.findBySlug(slug);
+  const only = await runAsSystem(() => pool.query('SELECT slug FROM organizations ORDER BY id LIMIT 2'));
+  return only.rows.length === 1 ? orgService.findBySlug(only.rows[0].slug) : null;
+}
+
 app.post('/api/auth/student/login', loginRateLimitMiddleware, async (req, res, next) => {
   try {
     const regNo = String(req.body?.regNo || '').trim().toUpperCase();
@@ -467,6 +511,21 @@ app.post('/api/auth/student/login', loginRateLimitMiddleware, async (req, res, n
       return res.status(400).json({ error: 'Missing credentials' });
     }
 
+    const org = await resolveLoginOrg(req.body?.orgSlug);
+    if (!org) {
+      return res.status(400).json({ error: 'Enter your institution code', code: 'ORG_REQUIRED' });
+    }
+    if (org.status !== 'active') {
+      return res.status(403).json({ error: 'This organization is suspended', code: 'ORG_SUSPENDED' });
+    }
+    await runInTenant(org.id, () => studentLogin(req, res, org, regNo, password, passwordTrimmed));
+  } catch (err) {
+    next(err);
+  }
+});
+
+async function studentLogin(req, res, org, regNo, password, passwordTrimmed) {
+  {
     const result = await pool.query(
       `WITH auth_match AS (
          SELECT
@@ -536,23 +595,22 @@ app.post('/api/auth/student/login', loginRateLimitMiddleware, async (req, res, n
       }
     }
 
-    const token = await createSession({ role: 'student', regNo: rowRegNo, name: row.full_name });
+    const token = await createSession({ role: 'student', regNo: rowRegNo, name: row.full_name, orgId: org.id });
     // Clear login rate limit on successful auth
     try {
-      const limiterKey = `login:ratelimit:${String(req.body?.regNo || '').toUpperCase().trim()}`;
-      await redisClient.del(limiterKey);
+      await redisClient.del(loginLimiterKey(req.body, req.ip));
     } catch (_rateLimitErr) {
       // Non-fatal: rate limit cleanup is best-effort
     }
     res.json({
       token,
       student: { regNo: rowRegNo, name: row.full_name },
+      org: { slug: org.slug, name: org.name },
       mustChangePassword: !passwordChanged,
     });
-  } catch (err) {
-    next(err);
   }
-});
+}
+
 
 app.post('/api/auth/student/password', requireAuth('student'), async (req, res, next) => {
   try {
@@ -600,58 +658,55 @@ app.post('/api/auth/staff/login', loginRateLimitMiddleware, async (req, res, nex
       return res.status(400).json({ error: 'Missing credentials' });
     }
 
-    const result = await pool.query(
-      `SELECT email, full_name, role, password_hash
+    // Staff emails are unique across organizations, so the email identifies the tenant.
+    const row = await runAsSystem(async () => (await pool.query(
+      `SELECT org_id, email, full_name, role, role_key, password_hash
        FROM staff_accounts
        WHERE email = $1 AND is_active = TRUE`,
       [email]
-    );
-    if (!result.rows.length) {
+    )).rows[0]);
+    if (!row || !verifyPassword(password, row.password_hash)) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
-    const row = result.rows[0];
-    if (!verifyPassword(password, row.password_hash)) {
-      return res.status(401).json({ error: 'Invalid credentials' });
+    const org = await orgService.findById(row.org_id);
+    if (!org || org.status !== 'active') {
+      return res.status(403).json({ error: 'This organization is suspended', code: 'ORG_SUSPENDED' });
     }
 
     if (!isBcryptHash(row.password_hash)) {
-      await pool.query(
+      await runInTenant(row.org_id, () => pool.query(
         `UPDATE staff_accounts
          SET password_hash = $1, updated_at = NOW()
          WHERE email = $2`,
         [hashPassword(password), row.email]
-      );
+      ));
     }
 
-    const token = await createSession({ role: 'staff', staffRole: row.role, roleName: row.role, email: row.email, name: row.full_name });
+    const token = await createSession({
+      role: 'staff', orgId: row.org_id, roleKey: row.role_key,
+      staffRole: row.role, roleName: row.role, email: row.email, name: row.full_name,
+    });
     // Clear login rate limit on successful auth
     try {
-      const limiterKey = `login:ratelimit:${String(req.body?.email || '').toLowerCase().trim()}`;
-      await redisClient.del(limiterKey);
+      await redisClient.del(loginLimiterKey(req.body, req.ip));
     } catch (_rateLimitErr) {
       // Non-fatal: rate limit cleanup is best-effort
     }
-    res.json({ token, staff: { email: row.email, name: row.full_name, role: row.role } });
+    const permissions = [...await runInTenant(row.org_id, () => loadStaffPermissions(pool, { email: row.email }))].sort();
+    res.json({
+      token,
+      staff: { email: row.email, name: row.full_name, role: row.role, roleKey: row.role_key },
+      org: { slug: org.slug, name: org.name },
+      permissions,
+      isAdmin: permissions.some((p) => ADMIN_CONSOLE_PERMISSIONS.includes(p)),
+    });
   } catch (err) {
     next(err);
   }
 });
 
-app.get('/admin/staff', requireSuperAdmin, async (_req, res, next) => {
-  try {
-    const result = await pool.query(
-      `SELECT email, full_name, role, is_active, created_at, updated_at
-       FROM staff_accounts
-       ORDER BY created_at DESC, email ASC`
-    );
-    res.json({ staff: result.rows });
-  } catch (err) {
-    next(err);
-  }
-});
-
-app.get('/admin/students', requireSuperAdmin, async (_req, res, next) => {
+app.get('/admin/students', requirePermission('students.manage'), async (_req, res, next) => {
   try {
     const result = await pool.query(
       `SELECT reg_no, full_name, stream, section, created_at
@@ -664,7 +719,7 @@ app.get('/admin/students', requireSuperAdmin, async (_req, res, next) => {
   }
 });
 
-app.delete('/admin/students/:regNo', requireSuperAdmin, async (req, res, next) => {
+app.delete('/admin/students/:regNo', requirePermission('students.manage'), async (req, res, next) => {
   try {
     const requestedRegNo = normalizeRegNo(req.params.regNo);
     if (!requestedRegNo) {
@@ -712,52 +767,7 @@ app.delete('/admin/students/:regNo', requireSuperAdmin, async (req, res, next) =
   }
 });
 
-app.get('/admin/role-policies', requireSuperAdmin, async (_req, res, next) => {
-  try {
-    const result = await pool.query(
-      `SELECT staff_email, permissions_json, created_at, updated_at
-       FROM role_policies
-       ORDER BY staff_email ASC`
-    );
-    res.json({ policies: result.rows });
-  } catch (err) {
-    next(err);
-  }
-});
-
-app.post('/admin/role-policies/:email', requireSuperAdmin, async (req, res, next) => {
-  try {
-    const email = normalizeStaffEmail(req.params.email);
-    const permissions = req.body?.permissions || {};
-    if (!email || typeof permissions !== 'object' || Array.isArray(permissions)) {
-      return res.status(400).json({ error: 'Invalid policy payload' });
-    }
-
-    const result = await pool.query(
-      `INSERT INTO role_policies (staff_email, permissions_json)
-       VALUES ($1, $2::jsonb)
-       ON CONFLICT (staff_email)
-       DO UPDATE SET permissions_json = EXCLUDED.permissions_json,
-                     updated_at = NOW()
-       RETURNING staff_email, permissions_json, created_at, updated_at`,
-      [email, JSON.stringify(permissions)]
-    );
-
-    await writeAuditLog({
-      actor: req.auth?.email || 'superadmin',
-      action: 'role_policy.upsert',
-      targetType: 'role_policy',
-      targetId: email,
-      afterJson: result.rows[0],
-    });
-
-    res.json({ ok: true, policy: result.rows[0] });
-  } catch (err) {
-    next(err);
-  }
-});
-
-app.get('/superadmin/audit-logs', requireSuperAdmin, async (req, res, next) => {
+app.get('/superadmin/audit-logs', requirePermission('audit.view'), async (req, res, next) => {
   try {
     const actor = String(req.query?.actor || '').trim();
     const action = String(req.query?.action || '').trim();
@@ -811,7 +821,7 @@ app.get('/superadmin/audit-logs', requireSuperAdmin, async (req, res, next) => {
   }
 });
 
-app.get('/superadmin/student-passwords', requireSuperAdmin, async (req, res, next) => {
+app.get('/superadmin/student-passwords', requirePermission('students.passwords'), async (req, res, next) => {
   try {
     const q = String(req.query?.q || '').trim().toLowerCase();
     const params = [];
@@ -870,7 +880,7 @@ app.get('/superadmin/student-passwords', requireSuperAdmin, async (req, res, nex
   }
 });
 
-app.post('/superadmin/student-passwords/:regNo/reset', requireSuperAdmin, async (req, res, next) => {
+app.post('/superadmin/student-passwords/:regNo/reset', requirePermission('students.passwords'), async (req, res, next) => {
   try {
     const requestedRegNo = normalizeRegNo(req.params.regNo);
     const newPassword = String(req.body?.password || '').trim();
@@ -910,7 +920,7 @@ app.post('/superadmin/student-passwords/:regNo/reset', requireSuperAdmin, async 
       await client.query(
         `INSERT INTO student_auth (reg_no, password_hash, password_changed, updated_at)
          VALUES ($1, $2, TRUE, NOW())
-         ON CONFLICT (reg_no) DO UPDATE
+         ON CONFLICT (org_id, reg_no) DO UPDATE
            SET password_hash = EXCLUDED.password_hash,
                password_changed = TRUE,
                updated_at = NOW()`,
@@ -945,7 +955,7 @@ app.post('/superadmin/student-passwords/:regNo/reset', requireSuperAdmin, async 
   }
 });
 
-app.get('/superadmin/db-status', requireSuperAdmin, async (_req, res, next) => {
+app.get('/superadmin/db-status', requirePermission('analytics.view'), async (_req, res, next) => {
   try {
     const [
       students,
@@ -993,162 +1003,7 @@ app.get('/superadmin/db-status', requireSuperAdmin, async (_req, res, next) => {
   }
 });
 
-app.post('/admin/staff', requireSuperAdmin, async (req, res, next) => {
-  try {
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    const fullName = String(req.body?.fullName || '').trim();
-    const role = String(req.body?.role || 'Chemistry Teacher').trim() || 'Chemistry Teacher';
-    const password = String(req.body?.password || '');
-
-    if (!email || !fullName || !password) {
-      return res.status(400).json({ error: 'Missing required fields' });
-    }
-    if (password.length < 6) {
-      return res.status(400).json({ error: 'Password must be at least 6 characters' });
-    }
-
-    const result = await pool.query(
-      `INSERT INTO staff_accounts (email, full_name, role, password_hash, is_active)
-       VALUES ($1, $2, $3, $4, TRUE)
-       ON CONFLICT (email)
-       DO UPDATE SET full_name = EXCLUDED.full_name,
-                     role = EXCLUDED.role,
-                     password_hash = EXCLUDED.password_hash,
-                     is_active = TRUE,
-                     updated_at = NOW()
-       RETURNING email, full_name, role, is_active, created_at, updated_at`,
-      [email, fullName, role, hashPassword(password)]
-    );
-
-    await writeAuditLog({
-      actor: req.auth?.email || req.auth?.name || 'superadmin',
-      action: 'staff.upsert',
-      targetType: 'staff',
-      targetId: result.rows[0]?.email,
-      afterJson: result.rows[0],
-    });
-
-    res.json({ ok: true, staff: result.rows[0] });
-  } catch (err) {
-    next(err);
-  }
-});
-
-app.patch('/admin/staff/:email/reset-password', requireSuperAdmin, async (req, res, next) => {
-  try {
-    const email = normalizeStaffEmail(req.params.email);
-    const newPassword = String(req.body?.password || '').trim();
-    if (!email || newPassword.length < 6) {
-      return res.status(400).json({ error: 'Valid email and password are required' });
-    }
-
-    const result = await pool.query(
-      `UPDATE staff_accounts
-       SET password_hash = $1, updated_at = NOW()
-       WHERE email = $2
-       RETURNING email, full_name, role, is_active, created_at, updated_at`,
-      [hashPassword(newPassword), email]
-    );
-    if (!result.rows.length) return res.status(404).json({ error: 'Staff not found' });
-
-    await writeAuditLog({
-      actor: req.auth?.email || 'superadmin',
-      action: 'staff.reset_password',
-      targetType: 'staff',
-      targetId: email,
-    });
-
-    res.json({ ok: true, staff: result.rows[0] });
-  } catch (err) {
-    next(err);
-  }
-});
-
-app.post('/admin/staff/:email/activate', requireSuperAdmin, async (req, res, next) => {
-  try {
-    const email = normalizeStaffEmail(req.params.email);
-    if (!email) return res.status(400).json({ error: 'Invalid email' });
-    const result = await pool.query(
-      `UPDATE staff_accounts
-       SET is_active = TRUE, updated_at = NOW()
-       WHERE email = $1
-       RETURNING email, full_name, role, is_active, created_at, updated_at`,
-      [email]
-    );
-    if (!result.rows.length) return res.status(404).json({ error: 'Staff not found' });
-
-    await writeAuditLog({
-      actor: req.auth?.email || 'superadmin',
-      action: 'staff.activate',
-      targetType: 'staff',
-      targetId: email,
-      afterJson: result.rows[0],
-    });
-
-    res.json({ ok: true, staff: result.rows[0] });
-  } catch (err) {
-    next(err);
-  }
-});
-
-app.post('/admin/staff/:email/deactivate', requireSuperAdmin, async (req, res, next) => {
-  try {
-    const email = normalizeStaffEmail(req.params.email);
-    if (!email) return res.status(400).json({ error: 'Invalid email' });
-    const result = await pool.query(
-      `UPDATE staff_accounts
-       SET is_active = FALSE, updated_at = NOW()
-       WHERE email = $1
-       RETURNING email, full_name, role, is_active, created_at, updated_at`,
-      [email]
-    );
-    if (!result.rows.length) return res.status(404).json({ error: 'Staff not found' });
-
-    await writeAuditLog({
-      actor: req.auth?.email || 'superadmin',
-      action: 'staff.deactivate',
-      targetType: 'staff',
-      targetId: email,
-      afterJson: result.rows[0],
-    });
-
-    res.json({ ok: true, staff: result.rows[0] });
-  } catch (err) {
-    next(err);
-  }
-});
-
-app.delete('/admin/staff/:email', requireSuperAdmin, async (req, res, next) => {
-  try {
-    const email = normalizeStaffEmail(req.params.email);
-    if (!email) return res.status(400).json({ error: 'Invalid email' });
-    if (email === normalizeStaffEmail(req.auth?.email || '')) {
-      return res.status(400).json({ error: 'You cannot delete your own account' });
-    }
-
-    const result = await pool.query(
-      `DELETE FROM staff_accounts
-       WHERE email = $1
-       RETURNING email, full_name, role, is_active, created_at, updated_at`,
-      [email]
-    );
-    if (!result.rows.length) return res.status(404).json({ error: 'Staff not found' });
-
-    await writeAuditLog({
-      actor: req.auth?.email || 'superadmin',
-      action: 'staff.delete',
-      targetType: 'staff',
-      targetId: email,
-      beforeJson: result.rows[0],
-    });
-
-    res.json({ ok: true, deleted: result.rows[0] });
-  } catch (err) {
-    next(err);
-  }
-});
-
-app.get('/admin/subjects', requireSuperAdmin, async (_req, res, next) => {
+app.get('/admin/subjects', requirePermission('subjects.manage'), async (_req, res, next) => {
   try {
     const result = await pool.query(
       `SELECT id, code, name, is_active, created_at, updated_at
@@ -1161,7 +1016,7 @@ app.get('/admin/subjects', requireSuperAdmin, async (_req, res, next) => {
   }
 });
 
-app.post('/admin/subjects', requireSuperAdmin, async (req, res, next) => {
+app.post('/admin/subjects', requirePermission('subjects.manage'), async (req, res, next) => {
   try {
     const requestedCode = normalizeSubjectCode(req.body?.code);
     const name = String(req.body?.name || '').trim();
@@ -1173,7 +1028,7 @@ app.post('/admin/subjects', requireSuperAdmin, async (req, res, next) => {
     const result = await pool.query(
       `INSERT INTO subjects (code, name, is_active)
        VALUES ($1, $2, TRUE)
-       ON CONFLICT (code)
+       ON CONFLICT (org_id, code)
        DO UPDATE SET name = EXCLUDED.name,
                      is_active = TRUE,
                      updated_at = NOW()
@@ -1187,7 +1042,7 @@ app.post('/admin/subjects', requireSuperAdmin, async (req, res, next) => {
   }
 });
 
-app.patch('/admin/subjects/:id', requireSuperAdmin, async (req, res, next) => {
+app.patch('/admin/subjects/:id', requirePermission('subjects.manage'), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isFinite(id) || id <= 0) {
@@ -1244,7 +1099,7 @@ app.patch('/admin/subjects/:id', requireSuperAdmin, async (req, res, next) => {
   }
 });
 
-app.delete('/admin/subjects/:id', requireSuperAdmin, async (req, res, next) => {
+app.delete('/admin/subjects/:id', requirePermission('subjects.manage'), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isFinite(id) || id <= 0) {
@@ -1269,7 +1124,7 @@ app.delete('/admin/subjects/:id', requireSuperAdmin, async (req, res, next) => {
   }
 });
 
-app.post('/admin/assign/staff-subject', requireSuperAdmin, async (req, res, next) => {
+app.post('/admin/assign/staff-subject', requirePermission('assignments.manage'), async (req, res, next) => {
   try {
     const staffEmail = normalizeStaffEmail(req.body?.staffEmail);
     const subjectId = Number(req.body?.subjectId);
@@ -1306,7 +1161,7 @@ app.post('/admin/assign/staff-subject', requireSuperAdmin, async (req, res, next
   }
 });
 
-app.post('/admin/assign/student-subject', requireSuperAdmin, async (req, res, next) => {
+app.post('/admin/assign/student-subject', requirePermission('assignments.manage'), async (req, res, next) => {
   try {
     const regNo = normalizeRegNo(req.body?.regNo);
     const subjectId = Number(req.body?.subjectId);
@@ -1340,7 +1195,7 @@ app.post('/admin/assign/student-subject', requireSuperAdmin, async (req, res, ne
   }
 });
 
-app.post('/admin/assign/student-staff-subject', requireSuperAdmin, async (req, res, next) => {
+app.post('/admin/assign/student-staff-subject', requirePermission('assignments.manage'), async (req, res, next) => {
   try {
     const regNo = normalizeRegNo(req.body?.regNo);
     const staffEmail = normalizeStaffEmail(req.body?.staffEmail);
@@ -1385,7 +1240,7 @@ app.post('/admin/assign/student-staff-subject', requireSuperAdmin, async (req, r
   }
 });
 
-app.post('/admin/assign/bulk', requireSuperAdmin, async (req, res, next) => {
+app.post('/admin/assign/bulk', requirePermission('assignments.manage'), async (req, res, next) => {
   try {
     const regNos = Array.isArray(req.body?.regNos) ? req.body.regNos.map(normalizeRegNo).filter(Boolean) : [];
     const staffEmail = normalizeStaffEmail(req.body?.staffEmail);
@@ -1456,7 +1311,7 @@ app.post('/admin/assign/bulk', requireSuperAdmin, async (req, res, next) => {
   }
 });
 
-app.delete('/admin/assign/student-staff-subject', requireSuperAdmin, async (req, res, next) => {
+app.delete('/admin/assign/student-staff-subject', requirePermission('assignments.manage'), async (req, res, next) => {
   try {
     const regNo = normalizeRegNo(req.body?.regNo || req.query?.regNo);
     const staffEmail = normalizeStaffEmail(req.body?.staffEmail || req.query?.staffEmail);
@@ -1483,7 +1338,7 @@ app.delete('/admin/assign/student-staff-subject', requireSuperAdmin, async (req,
   }
 });
 
-app.get('/admin/assignments/matrix', requireSuperAdmin, async (req, res, next) => {
+app.get('/admin/assignments/matrix', requirePermission('assignments.manage'), async (req, res, next) => {
   try {
     const subjectId = req.query?.subjectId ? Number(req.query.subjectId) : null;
     const staffEmail = req.query?.staffEmail ? normalizeStaffEmail(req.query.staffEmail) : '';
@@ -1630,7 +1485,7 @@ app.get('/staff/students', requireAuth('staff'), async (req, res, next) => {
       return res.status(400).json({ error: 'subjectId is required' });
     }
 
-    const isSA = isSuperAdminSession(req.auth);
+    const isSA = (await req.can('data.view_all'));
     if (!isSA) {
       const canAccessSubject = await ensureStaffAssignedToSubject(email, subjectId);
       if (!canAccessSubject) {
@@ -1678,7 +1533,7 @@ app.get('/staff/uhv-marks-entry', requireAuth('staff'), async (req, res, next) =
       return res.status(400).json({ error: 'subjectId is required' });
     }
 
-    const isSA = isSuperAdminSession(req.auth);
+    const isSA = (await req.can('data.view_all'));
     if (!isSA) {
       const canAccessSubject = await ensureStaffAssignedToSubject(email, subjectId);
       if (!canAccessSubject) return res.status(403).json({ error: 'Forbidden' });
@@ -1761,7 +1616,7 @@ app.get('/staff/uhv-marks-entry', requireAuth('staff'), async (req, res, next) =
   }
 });
 
-app.post('/staff/uhv-marks-entry', requireAuth('staff'), async (req, res, next) => {
+app.post('/staff/uhv-marks-entry', requirePermission('submissions.grade'), async (req, res, next) => {
   try {
     const subjectId = Number(req.body?.subjectId);
     const regNo = normalizeRegNo(req.body?.regNo);
@@ -1770,7 +1625,7 @@ app.post('/staff/uhv-marks-entry', requireAuth('staff'), async (req, res, next) 
       return res.status(400).json({ error: 'subjectId and regNo are required' });
     }
 
-    const isSA = isSuperAdminSession(req.auth);
+    const isSA = (await req.can('data.view_all'));
     if (!isSA) {
       const canAccessSubject = await ensureStaffAssignedToSubject(email, subjectId);
       if (!canAccessSubject) return res.status(403).json({ error: 'Forbidden' });
@@ -1862,7 +1717,7 @@ app.post('/staff/uhv-marks-entry', requireAuth('staff'), async (req, res, next) 
   }
 });
 
-app.post('/staff/materials', requireAuth('staff'), materialUpload.single('file'), async (req, res, next) => {
+app.post('/staff/materials', requirePermission('materials.manage'), enforceOrgStorage, materialUpload.single('file'), async (req, res, next) => {
   try {
     const subjectId = Number(req.body?.subjectId);
     const title = String(req.body?.title || '').trim();
@@ -2003,7 +1858,7 @@ app.get('/materials/:id/file', requireAuth(['staff', 'student']), async (req, re
   }
 });
 
-app.patch('/staff/materials/:id', requireAuth('staff'), async (req, res, next) => {
+app.patch('/staff/materials/:id', requirePermission('materials.manage'), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     const title = req.body?.title;
@@ -2047,7 +1902,7 @@ app.patch('/staff/materials/:id', requireAuth('staff'), async (req, res, next) =
   }
 });
 
-app.delete('/staff/materials/:id', requireAuth('staff'), async (req, res, next) => {
+app.delete('/staff/materials/:id', requirePermission('materials.manage'), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ error: 'Invalid material id' });
@@ -2067,7 +1922,7 @@ app.delete('/staff/materials/:id', requireAuth('staff'), async (req, res, next) 
   }
 });
 
-app.post('/staff/messages/broadcast', requireAuth('staff'), async (req, res, next) => {
+app.post('/staff/messages/broadcast', requirePermission('messages.broadcast'), async (req, res, next) => {
   try {
     const title = String(req.body?.title || '').trim();
     const message = String(req.body?.message || '').trim();
@@ -2102,7 +1957,7 @@ app.get('/staff/messages/broadcast', requireAuth('staff'), async (req, res, next
   }
 });
 
-app.patch('/staff/messages/broadcast/:id', requireAuth('staff'), async (req, res, next) => {
+app.patch('/staff/messages/broadcast/:id', requirePermission('messages.broadcast'), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ error: 'Invalid message id' });
@@ -2143,7 +1998,7 @@ app.patch('/staff/messages/broadcast/:id', requireAuth('staff'), async (req, res
   }
 });
 
-app.delete('/staff/messages/broadcast/:id', requireAuth('staff'), async (req, res, next) => {
+app.delete('/staff/messages/broadcast/:id', requirePermission('messages.broadcast'), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ error: 'Invalid message id' });
@@ -2177,9 +2032,9 @@ app.get('/student/messages/broadcast', requireAuth('student'), async (_req, res,
   }
 });
 
-app.post('/staff/messages/announcement', requireAuth('staff'), async (req, res, next) => {
+app.post('/staff/messages/announcement', requirePermission('messages.broadcast'), async (req, res, next) => {
   try {
-    if (!(await hasPermission(req.auth, 'sendAnnouncements'))) {
+    if (!(await req.can('messages.broadcast'))) {
       return res.status(403).json({ error: 'Forbidden' });
     }
 
@@ -2314,7 +2169,7 @@ app.get('/staff/messages/broadcast/:id/read-receipts', requireAuth('staff'), asy
   }
 });
 
-app.post('/staff/messages/emergency', requireAuth('staff'), async (req, res, next) => {
+app.post('/staff/messages/emergency', requirePermission('messages.broadcast'), async (req, res, next) => {
   try {
     const title = String(req.body?.title || '').trim() || 'Emergency Notice';
     const message = String(req.body?.message || '').trim();
@@ -2499,9 +2354,9 @@ app.post('/staff/qa/threads/:id/reply', requireAuth('staff'), async (req, res, n
   }
 });
 
-app.get('/superadmin/active-users/live', requireSuperAdmin, async (_req, res, next) => {
+app.get('/superadmin/active-users/live', requirePermission('sessions.manage'), async (req, res, next) => {
   try {
-    const live = await getLiveSessionsSnapshot();
+    const live = await getLiveSessionsSnapshot(req.auth.orgId);
     const summary = {
       total: live.length,
       students: live.filter((s) => s.role === 'student').length,
@@ -2513,7 +2368,7 @@ app.get('/superadmin/active-users/live', requireSuperAdmin, async (_req, res, ne
   }
 });
 
-app.post('/superadmin/active-users/force-logout', requireSuperAdmin, async (req, res, next) => {
+app.post('/superadmin/active-users/force-logout', requirePermission('sessions.manage'), async (req, res, next) => {
   try {
     const token = String(req.body?.token || '').trim();
     const userIdentifier = String(req.body?.userIdentifier || '').trim().toLowerCase();
@@ -2521,32 +2376,7 @@ app.post('/superadmin/active-users/force-logout', requireSuperAdmin, async (req,
       return res.status(400).json({ error: 'token or userIdentifier is required' });
     }
 
-    let revoked = 0;
-    const keys = await redisClient.keys(`${redisSessionKeyPrefix}*`);
-    for (const key of keys) {
-      const sessionToken = key.slice(redisSessionKeyPrefix.length);
-      const raw = await redisClient.get(key);
-      if (!raw) continue;
-      const session = JSON.parse(raw);
-
-      if (token && sessionToken === token) {
-        await redisClient.del(key);
-        revoked += 1;
-        continue;
-      }
-      if (userIdentifier) {
-        const regNo = String(session?.regNo || '').toLowerCase();
-        const email = String(session?.email || '').toLowerCase();
-        if (regNo === userIdentifier || email === userIdentifier) {
-          await redisClient.del(key);
-          revoked += 1;
-        }
-      }
-    }
-
-    if (revoked > 0) {
-      await writeLegacySessionSnapshot();
-    }
+    const revoked = await revokeSessions({ orgId: req.auth.orgId, token, userIdentifier });
 
     res.json({ ok: true, revoked });
   } catch (err) {
@@ -2554,9 +2384,9 @@ app.post('/superadmin/active-users/force-logout', requireSuperAdmin, async (req,
   }
 });
 
-app.post('/superadmin/database/backup', requireSuperAdmin, async (req, res, next) => {
+app.post('/superadmin/database/backup', requirePermission('database.backup'), async (req, res, next) => {
   try {
-    const payload = { generatedAt: new Date().toISOString(), tables: {} };
+    const payload = { generatedAt: new Date().toISOString(), orgId: req.auth.orgId, tables: {} };
     for (const tableName of backupTables) {
       payload.tables[tableName] = await readTableForBackup(tableName);
     }
@@ -2564,7 +2394,7 @@ app.post('/superadmin/database/backup', requireSuperAdmin, async (req, res, next
     const json = JSON.stringify(payload);
     const buffer = Buffer.from(json, 'utf8');
     const checksum = crypto.createHash('sha256').update(buffer).digest('hex');
-    const fileName = `chemistry-backup-${Date.now()}.json`;
+    const fileName = `backup-org${req.auth.orgId}-${Date.now()}.json`;
 
     const result = await pool.query(
       `INSERT INTO system_backups (file_name, file_size, checksum, storage_path, created_by, file_data)
@@ -2579,7 +2409,7 @@ app.post('/superadmin/database/backup', requireSuperAdmin, async (req, res, next
   }
 });
 
-app.get('/superadmin/database/backup/:id/download', requireSuperAdmin, async (req, res, next) => {
+app.get('/superadmin/database/backup/:id/download', requirePermission('database.backup'), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ error: 'Invalid backup id' });
@@ -2601,7 +2431,7 @@ app.get('/superadmin/database/backup/:id/download', requireSuperAdmin, async (re
   }
 });
 
-app.post('/superadmin/database/restore', requireSuperAdmin, async (req, res, next) => {
+app.post('/superadmin/database/restore', requirePermission('database.restore'), async (req, res, next) => {
   try {
     const backupId = Number(req.body?.backupId);
     const confirmation = String(req.body?.confirmation || '').trim().toUpperCase();
@@ -2618,12 +2448,15 @@ app.post('/superadmin/database/restore', requireSuperAdmin, async (req, res, nex
     }
 
     const payload = JSON.parse(Buffer.from(backupResult.rows[0].file_data).toString('utf8'));
+    if (Number(payload?.orgId) !== Number(req.auth.orgId)) {
+      return res.status(400).json({ error: 'This backup belongs to a different organization' });
+    }
     const tables = payload?.tables || {};
 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('TRUNCATE TABLE qa_messages, qa_threads, student_message_reads, student_staff_subject_assignments, student_subject_assignments, staff_subject_assignments, submissions, official_materials, broadcast_messages, student_storage_quotas, student_password_history, student_auth, students, subjects RESTART IDENTITY CASCADE');
+      await deleteOrganizationData(client);
       await restoreTableRows(client, 'subjects', tables.subjects || []);
       await restoreTableRows(client, 'students', tables.students || []);
       await restoreTableRows(client, 'student_auth', tables.student_auth || []);
@@ -2652,18 +2485,32 @@ app.post('/superadmin/database/restore', requireSuperAdmin, async (req, res, nex
   }
 });
 
-app.post('/superadmin/database/wipe', requireSuperAdmin, async (req, res, next) => {
+app.post('/superadmin/database/wipe', requirePermission('database.wipe'), async (req, res, next) => {
   try {
     const confirmation = String(req.body?.confirmation || '').trim().toUpperCase();
     if (confirmation !== 'WIPE DATABASE') {
       return res.status(400).json({ error: 'Invalid confirmation phrase' });
     }
 
-    await pool.query('TRUNCATE TABLE qa_messages, qa_threads, student_message_reads, student_staff_subject_assignments, student_subject_assignments, staff_subject_assignments, submissions, official_materials, broadcast_messages, student_storage_quotas, student_password_history, student_auth, students, subjects RESTART IDENTITY CASCADE');
-    await ensureDefaultSubject();
-    await syncStudentsOnApiStartup();
-    await backfillMissingStudentAuth();
-    await enforceDefaultPasswordForFirstLoginAccounts();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await deleteOrganizationData(client);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    // Only the legacy default organization is re-seeded from the bundled student list.
+    if (currentOrgId() === defaultOrgId) {
+      await ensureDefaultSubject();
+      await syncStudentsOnApiStartup();
+      await backfillMissingStudentAuth();
+      await enforceDefaultPasswordForFirstLoginAccounts();
+    }
 
     res.json({ ok: true, message: 'Database wiped and baseline data restored' });
   } catch (err) {
@@ -2671,7 +2518,7 @@ app.post('/superadmin/database/wipe', requireSuperAdmin, async (req, res, next) 
   }
 });
 
-app.get('/superadmin/analytics/overview', requireSuperAdmin, async (_req, res, next) => {
+app.get('/superadmin/analytics/overview', requirePermission('analytics.view'), async (_req, res, next) => {
   try {
     const [students, staff, subjects, submissions, pending, marks] = await Promise.all([
       pool.query('SELECT COUNT(*)::int AS count FROM students'),
@@ -2695,7 +2542,7 @@ app.get('/superadmin/analytics/overview', requireSuperAdmin, async (_req, res, n
   }
 });
 
-app.get('/superadmin/workload/staff-subject', requireSuperAdmin, async (_req, res, next) => {
+app.get('/superadmin/workload/staff-subject', requirePermission('analytics.view'), async (_req, res, next) => {
   try {
     const result = await pool.query(
       `SELECT ssa.staff_email,
@@ -3176,7 +3023,7 @@ async function rebuildGradedReportWorkbook() {
   }
 }
 
-app.get('/admin/students/template', requireSuperAdmin, async (_req, res, next) => {
+app.get('/admin/students/template', requirePermission('students.manage'), async (_req, res, next) => {
   try {
     const buffer = buildStudentImportTemplateBuffer();
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -3187,7 +3034,7 @@ app.get('/admin/students/template', requireSuperAdmin, async (_req, res, next) =
   }
 });
 
-app.post('/admin/students/import', requireSuperAdmin, excelUpload.single('file'), async (req, res, next) => {
+app.post('/admin/students/import', requirePermission('students.manage'), excelUpload.single('file'), async (req, res, next) => {
   try {
     const parsedFallback = parseCombinedStreamSection(req.body?.stream || '');
     const fallbackStream = parsedFallback.stream;
@@ -3202,6 +3049,13 @@ app.post('/admin/students/import', requireSuperAdmin, excelUpload.single('file')
     if (!rows.length) {
       return res.status(400).json({ error: 'No valid student rows found in file or manual entries' });
     }
+
+    const newStudentCount = (await pool.query(
+      `SELECT COUNT(*)::int AS n FROM unnest($1::text[]) AS t(reg)
+       WHERE NOT EXISTS (SELECT 1 FROM students s WHERE s.reg_no = t.reg)`,
+      [rows.map((row) => row.regNo)]
+    )).rows[0].n;
+    await orgService.assertWithinLimit(req.auth.orgId, 'students', newStudentCount);
 
     if (dryRun) {
       const preview = rows.slice(0, 20).map((row) => ({
@@ -3239,7 +3093,7 @@ app.post('/admin/students/import', requireSuperAdmin, excelUpload.single('file')
         const upsertStudent = await client.query(
           `INSERT INTO students (reg_no, full_name, stream, section)
            VALUES ($1, $2, $3, $4)
-           ON CONFLICT (reg_no) DO UPDATE
+           ON CONFLICT (org_id, reg_no) DO UPDATE
              SET full_name = EXCLUDED.full_name,
                  stream = COALESCE(EXCLUDED.stream, students.stream),
                  section = COALESCE(EXCLUDED.section, students.section)
@@ -3257,7 +3111,7 @@ app.post('/admin/students/import', requireSuperAdmin, excelUpload.single('file')
           await client.query(
             `INSERT INTO student_auth (reg_no, password_hash, password_changed)
              VALUES ($1, $2, FALSE)
-             ON CONFLICT (reg_no) DO NOTHING`,
+             ON CONFLICT (org_id, reg_no) DO NOTHING`,
             [row.regNo, hashPassword(row.regNo)]
           );
         } else {
@@ -3350,7 +3204,7 @@ app.post('/api/auth/staff/student-password', requireAuth('staff'), async (req, r
     await pool.query(
       `INSERT INTO student_auth (reg_no, password_hash, password_changed, updated_at)
        VALUES ($1, $2, TRUE, NOW())
-       ON CONFLICT (reg_no)
+       ON CONFLICT (org_id, reg_no)
        DO UPDATE SET password_hash = EXCLUDED.password_hash,
                      password_changed = TRUE,
                      updated_at = NOW()`,
@@ -3475,7 +3329,7 @@ app.get('/submissions', requireAuth(['staff', 'student']), async (req, res, next
       }
     } else {
       const staffEmail = normalizeStaffEmail(req.auth.email);
-      const isSA = isSuperAdminSession(req.auth);
+      const isSA = (await req.can('data.view_all'));
 
       if (rollNumberQuery) {
         params.push(rollNumberQuery);
@@ -3752,6 +3606,9 @@ app.post('/submissions', requireAuth('student'), async (req, res, next) => {
 
 app.patch('/submissions/:id', requireAuth(['staff', 'student']), async (req, res, next) => {
   try {
+    if (req.auth.role === 'staff' && !(await req.can('submissions.grade'))) {
+      return res.status(403).json({ error: 'Forbidden', code: 'MISSING_PERMISSION', missing: ['submissions.grade'] });
+    }
     const body = req.body || {};
     const editable = {
       studentName: ['student_name', (v) => String(v || '')],
@@ -3816,7 +3673,7 @@ app.patch('/submissions/:id', requireAuth(['staff', 'student']), async (req, res
     if (req.auth.role === 'student') {
       params.push(req.auth.regNo);
       whereClause += ` AND roll_number = $${params.length} AND status = 'pending'`;
-    } else if (req.auth.role === 'staff' && !isSuperAdminSession(req.auth)) {
+    } else if (req.auth.role === 'staff' && !(await req.can('data.view_all'))) {
       params.push(normalizeStaffEmail(req.auth.email));
       whereClause += ` AND EXISTS (
         SELECT 1 FROM student_staff_subject_assignments sssa
@@ -3861,7 +3718,7 @@ app.patch('/submissions/:id', requireAuth(['staff', 'student']), async (req, res
   }
 });
 
-app.get('/reports/graded.xlsx', requireAuth('staff'), async (_req, res, next) => {
+app.get('/reports/graded.xlsx', requirePermission('reports.export'), async (_req, res, next) => {
   try {
     console.log('[REPORT-DOWNLOAD] Requesting graded report download');
     const result = await rebuildGradedReportWorkbook();
@@ -3883,7 +3740,7 @@ app.get('/reports/graded.xlsx', requireAuth('staff'), async (_req, res, next) =>
   }
 });
 
-app.get('/reports/uhv-marks.xlsx', requireAuth('staff'), async (req, res, next) => {
+app.get('/reports/uhv-marks.xlsx', requirePermission('reports.export'), async (req, res, next) => {
   try {
     const subjectId = Number(req.query?.subjectId);
     if (!Number.isFinite(subjectId) || subjectId <= 0) {
@@ -3891,7 +3748,7 @@ app.get('/reports/uhv-marks.xlsx', requireAuth('staff'), async (req, res, next) 
     }
 
     const email = normalizeStaffEmail(req.auth.email);
-    const isSA = isSuperAdminSession(req.auth);
+    const isSA = (await req.can('data.view_all'));
     if (!isSA) {
       const canAccessSubject = await ensureStaffAssignedToSubject(email, subjectId);
       if (!canAccessSubject) {
@@ -4038,7 +3895,7 @@ app.get('/reports/uhv-marks.xlsx', requireAuth('staff'), async (req, res, next) 
   }
 });
 
-app.get('/reports/students-list.xlsx', requireAuth('staff'), async (_req, res, next) => {
+app.get('/reports/students-list.xlsx', requirePermission('reports.export'), async (_req, res, next) => {
   try {
     const studentsListPath = path.resolve(uploadDir, 'students-list.xlsx');
     console.log('[DEBUG] Students list path:', studentsListPath);
@@ -4054,7 +3911,7 @@ app.get('/reports/students-list.xlsx', requireAuth('staff'), async (_req, res, n
   }
 });
 
-app.post('/submissions/archive-all', requireAuth('staff'), async (_req, res, next) => {
+app.post('/submissions/archive-all', requirePermission('submissions.grade'), async (_req, res, next) => {
   try {
     const result = await pool.query(
       'UPDATE submissions SET archived = TRUE, updated_at = NOW() WHERE archived = FALSE RETURNING id'
@@ -4101,7 +3958,7 @@ app.delete('/submissions/:id', requireAuth(['staff', 'student']), async (req, re
   }
 });
 
-app.post('/upload', requireAuth('student'), upload.array('files', 20), async (req, res, next) => {
+app.post('/upload', requireAuth('student'), enforceOrgStorage, upload.array('files', 20), async (req, res, next) => {
   console.log('[UPLOAD] Starting file upload...');
   console.log('[UPLOAD] Files received:', (req.files || []).length);
   console.log('[UPLOAD] Upload dir:', uploadDir);
@@ -4218,7 +4075,7 @@ app.post('/upload', requireAuth('student'), upload.array('files', 20), async (re
   }
 });
 
-app.post('/student/ppts', requireAuth('student'), materialUpload.single('file'), async (req, res, next) => {
+app.post('/student/ppts', requireAuth('student'), enforceOrgStorage, materialUpload.single('file'), async (req, res, next) => {
   try {
     const regNo = normalizeRegNo(req.auth.regNo);
     const subjectId = Number(req.body?.subjectId);
@@ -4351,7 +4208,7 @@ app.get('/staff/student-ppts', requireAuth('staff'), async (req, res, next) => {
   try {
     const staffEmail = normalizeStaffEmail(req.auth.email);
     const subjectId = req.query?.subjectId ? Number(req.query.subjectId) : null;
-    const isSA = isSuperAdminSession(req.auth);
+    const isSA = (await req.can('data.view_all'));
 
     const params = [];
     const where = [`u.upload_kind = 'student_ppt'`];
@@ -4424,7 +4281,7 @@ app.delete('/staff/student-ppts/:storedName', requireAuth('staff'), async (req, 
     }
 
     const staffEmail = normalizeStaffEmail(req.auth.email);
-    const isSA = isSuperAdminSession(req.auth);
+    const isSA = (await req.can('data.view_all'));
 
     const found = await pool.query(
       `SELECT stored_name, folder_path, owner_reg_no, subject_id
@@ -4485,7 +4342,7 @@ app.delete('/staff/student-ppts/:storedName', requireAuth('staff'), async (req, 
   }
 });
 
-app.post('/student/notes', requireAuth('student'), upload.array('files', 20), async (req, res, next) => {
+app.post('/student/notes', requireAuth('student'), enforceOrgStorage, upload.array('files', 20), async (req, res, next) => {
   try {
     const regNo = normalizeRegNo(req.auth.regNo);
     const files = (req.files || []).map((file) => {
@@ -4664,9 +4521,9 @@ function parseStudentsFromFile(filePath) {
 }
 
 async function ensureSchema() {
-  await pool.query('CREATE EXTENSION IF NOT EXISTS pgcrypto');
+  await ownerPool.query('CREATE EXTENSION IF NOT EXISTS pgcrypto');
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS students (
       reg_no TEXT PRIMARY KEY,
       full_name TEXT NOT NULL,
@@ -4676,10 +4533,10 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS stream TEXT');
-  await pool.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS section TEXT');
+  await ownerPool.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS stream TEXT');
+  await ownerPool.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS section TEXT');
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS student_auth (
       reg_no TEXT PRIMARY KEY REFERENCES students(reg_no) ON DELETE CASCADE,
       password_hash TEXT NOT NULL,
@@ -4688,7 +4545,7 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS student_password_history (
       id BIGSERIAL PRIMARY KEY,
       reg_no TEXT NOT NULL REFERENCES students(reg_no) ON DELETE CASCADE,
@@ -4699,10 +4556,10 @@ async function ensureSchema() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_student_password_history_reg_no ON student_password_history(reg_no)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_student_password_history_created_at ON student_password_history(created_at DESC)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_student_password_history_reg_no ON student_password_history(reg_no)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_student_password_history_created_at ON student_password_history(created_at DESC)');
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS staff_accounts (
       email TEXT PRIMARY KEY,
       full_name TEXT NOT NULL,
@@ -4714,7 +4571,7 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS role_policies (
       staff_email TEXT PRIMARY KEY REFERENCES staff_accounts(email) ON DELETE CASCADE,
       permissions_json JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -4723,7 +4580,7 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS audit_logs (
       id BIGSERIAL PRIMARY KEY,
       actor TEXT NOT NULL,
@@ -4735,11 +4592,11 @@ async function ensureSchema() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action)');
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS subjects (
       id BIGSERIAL PRIMARY KEY,
       code TEXT NOT NULL UNIQUE,
@@ -4750,7 +4607,7 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS staff_subject_assignments (
       id BIGSERIAL PRIMARY KEY,
       staff_email TEXT NOT NULL REFERENCES staff_accounts(email) ON DELETE CASCADE,
@@ -4762,7 +4619,7 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS student_subject_assignments (
       id BIGSERIAL PRIMARY KEY,
       reg_no TEXT NOT NULL REFERENCES students(reg_no) ON DELETE CASCADE,
@@ -4774,7 +4631,7 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS student_staff_subject_assignments (
       id BIGSERIAL PRIMARY KEY,
       reg_no TEXT NOT NULL REFERENCES students(reg_no) ON DELETE CASCADE,
@@ -4787,12 +4644,12 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_staff_subject_assignments_subject ON staff_subject_assignments(subject_id)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_student_subject_assignments_subject ON student_subject_assignments(subject_id)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_student_staff_subject_assignments_subject ON student_staff_subject_assignments(subject_id)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_student_staff_subject_assignments_staff ON student_staff_subject_assignments(staff_email)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_staff_subject_assignments_subject ON staff_subject_assignments(subject_id)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_student_subject_assignments_subject ON student_subject_assignments(subject_id)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_student_staff_subject_assignments_subject ON student_staff_subject_assignments(subject_id)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_student_staff_subject_assignments_staff ON student_staff_subject_assignments(staff_email)');
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS uploads (
       id BIGSERIAL PRIMARY KEY,
       stored_name TEXT NOT NULL UNIQUE,
@@ -4804,14 +4661,14 @@ async function ensureSchema() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
-  await pool.query('ALTER TABLE uploads ADD COLUMN IF NOT EXISTS owner_reg_no TEXT');
-  await pool.query('ALTER TABLE uploads ADD COLUMN IF NOT EXISTS folder_path TEXT');
-  await pool.query("ALTER TABLE uploads ADD COLUMN IF NOT EXISTS upload_kind TEXT NOT NULL DEFAULT 'submission'");
-  await pool.query('ALTER TABLE uploads ADD COLUMN IF NOT EXISTS subject_id BIGINT');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_uploads_owner_reg_no ON uploads(owner_reg_no)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_uploads_upload_kind ON uploads(upload_kind)');
+  await ownerPool.query('ALTER TABLE uploads ADD COLUMN IF NOT EXISTS owner_reg_no TEXT');
+  await ownerPool.query('ALTER TABLE uploads ADD COLUMN IF NOT EXISTS folder_path TEXT');
+  await ownerPool.query("ALTER TABLE uploads ADD COLUMN IF NOT EXISTS upload_kind TEXT NOT NULL DEFAULT 'submission'");
+  await ownerPool.query('ALTER TABLE uploads ADD COLUMN IF NOT EXISTS subject_id BIGINT');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_uploads_owner_reg_no ON uploads(owner_reg_no)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_uploads_upload_kind ON uploads(upload_kind)');
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS submissions (
       id TEXT PRIMARY KEY,
       student_name TEXT NOT NULL,
@@ -4835,10 +4692,10 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query('ALTER TABLE submissions ADD COLUMN IF NOT EXISTS subject_id BIGINT');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_submissions_subject_id ON submissions(subject_id)');
+  await ownerPool.query('ALTER TABLE submissions ADD COLUMN IF NOT EXISTS subject_id BIGINT');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_submissions_subject_id ON submissions(subject_id)');
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS student_storage_quotas (
       reg_no TEXT PRIMARY KEY REFERENCES students(reg_no) ON DELETE CASCADE,
       quota_bytes BIGINT NOT NULL DEFAULT 524288000,
@@ -4847,7 +4704,7 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS official_materials (
       id BIGSERIAL PRIMARY KEY,
       subject_id BIGINT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
@@ -4865,10 +4722,10 @@ async function ensureSchema() {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
-  await pool.query('ALTER TABLE official_materials ADD COLUMN IF NOT EXISTS file_url TEXT');
-  await pool.query('ALTER TABLE official_materials ADD COLUMN IF NOT EXISTS folder_path TEXT');
+  await ownerPool.query('ALTER TABLE official_materials ADD COLUMN IF NOT EXISTS file_url TEXT');
+  await ownerPool.query('ALTER TABLE official_materials ADD COLUMN IF NOT EXISTS folder_path TEXT');
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS broadcast_messages (
       id BIGSERIAL PRIMARY KEY,
       created_by_staff_email TEXT NOT NULL REFERENCES staff_accounts(email) ON DELETE CASCADE,
@@ -4882,15 +4739,15 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query("ALTER TABLE broadcast_messages ADD COLUMN IF NOT EXISTS channel_type TEXT NOT NULL DEFAULT 'global'");
-  await pool.query('ALTER TABLE broadcast_messages ADD COLUMN IF NOT EXISTS subject_id BIGINT');
-  await pool.query('ALTER TABLE broadcast_messages ADD COLUMN IF NOT EXISTS classroom TEXT');
-  await pool.query('ALTER TABLE broadcast_messages ADD COLUMN IF NOT EXISTS target_reg_no TEXT');
-  await pool.query("ALTER TABLE broadcast_messages ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'normal'");
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_broadcast_messages_channel_type ON broadcast_messages(channel_type)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_broadcast_messages_target_reg_no ON broadcast_messages(target_reg_no)');
+  await ownerPool.query("ALTER TABLE broadcast_messages ADD COLUMN IF NOT EXISTS channel_type TEXT NOT NULL DEFAULT 'global'");
+  await ownerPool.query('ALTER TABLE broadcast_messages ADD COLUMN IF NOT EXISTS subject_id BIGINT');
+  await ownerPool.query('ALTER TABLE broadcast_messages ADD COLUMN IF NOT EXISTS classroom TEXT');
+  await ownerPool.query('ALTER TABLE broadcast_messages ADD COLUMN IF NOT EXISTS target_reg_no TEXT');
+  await ownerPool.query("ALTER TABLE broadcast_messages ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'normal'");
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_broadcast_messages_channel_type ON broadcast_messages(channel_type)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_broadcast_messages_target_reg_no ON broadcast_messages(target_reg_no)');
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS student_message_reads (
       message_id BIGINT NOT NULL REFERENCES broadcast_messages(id) ON DELETE CASCADE,
       reg_no TEXT NOT NULL REFERENCES students(reg_no) ON DELETE CASCADE,
@@ -4899,7 +4756,7 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS qa_threads (
       id BIGSERIAL PRIMARY KEY,
       subject_id BIGINT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
@@ -4912,7 +4769,7 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS qa_messages (
       id BIGSERIAL PRIMARY KEY,
       thread_id BIGINT NOT NULL REFERENCES qa_threads(id) ON DELETE CASCADE,
@@ -4923,11 +4780,11 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_qa_threads_staff_email ON qa_threads(staff_email)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_qa_threads_reg_no ON qa_threads(reg_no)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_qa_messages_thread_id ON qa_messages(thread_id)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_qa_threads_staff_email ON qa_threads(staff_email)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_qa_threads_reg_no ON qa_threads(reg_no)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_qa_messages_thread_id ON qa_messages(thread_id)');
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS cleanup_audit (
       id BIGSERIAL PRIMARY KEY,
       action TEXT NOT NULL,
@@ -4939,10 +4796,10 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_cleanup_audit_deleted_at ON cleanup_audit(deleted_at DESC)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_cleanup_audit_upload_id ON cleanup_audit(upload_id)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_cleanup_audit_deleted_at ON cleanup_audit(deleted_at DESC)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_cleanup_audit_upload_id ON cleanup_audit(upload_id)');
 
-  await pool.query(`
+  await ownerPool.query(`
     CREATE TABLE IF NOT EXISTS system_backups (
       id BIGSERIAL PRIMARY KEY,
       file_name TEXT NOT NULL,
@@ -4956,8 +4813,8 @@ async function ensureSchema() {
     )
   `);
 
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_submissions_roll_number ON submissions (roll_number)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_submissions_submitted_at ON submissions (submitted_at DESC)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_submissions_roll_number ON submissions (roll_number)');
+  await ownerPool.query('CREATE INDEX IF NOT EXISTS idx_submissions_submitted_at ON submissions (submitted_at DESC)');
 }
 
 async function syncStudentsFromFile() {
@@ -4976,7 +4833,7 @@ async function syncStudentsFromFile() {
       const upsertStudent = await client.query(
         `INSERT INTO students (reg_no, full_name, stream, section)
          VALUES ($1, $2, $3, $4)
-         ON CONFLICT (reg_no)
+         ON CONFLICT (org_id, reg_no)
          DO UPDATE SET full_name = EXCLUDED.full_name,
                        stream = COALESCE(students.stream, EXCLUDED.stream),
                        section = COALESCE(students.section, EXCLUDED.section)
@@ -4987,7 +4844,7 @@ async function syncStudentsFromFile() {
       await client.query(
         `INSERT INTO student_auth (reg_no, password_hash, password_changed)
          VALUES ($1, $2, FALSE)
-         ON CONFLICT (reg_no) DO NOTHING`,
+         ON CONFLICT (org_id, reg_no) DO NOTHING`,
         [regNo, hashPassword(regNo)]
       );
 
@@ -5036,8 +4893,8 @@ async function upsertUHVStaffAccount() {
 
 async function upsertDefaultSuperAdminAccount() {
   await pool.query(
-    `INSERT INTO staff_accounts (email, full_name, role, password_hash, is_active)
-     VALUES ($1, $2, $3, $4, TRUE)
+    `INSERT INTO staff_accounts (email, full_name, role, role_key, password_hash, is_active)
+     VALUES ($1, $2, $3, 'org_owner', $4, TRUE)
      ON CONFLICT (email)
      DO UPDATE SET full_name = EXCLUDED.full_name,
                    role = EXCLUDED.role,
@@ -5052,7 +4909,7 @@ async function ensureDefaultSubject() {
   await pool.query(
     `INSERT INTO subjects (code, name, is_active)
      VALUES ('CHEMISTRY', 'Chemistry', TRUE)
-     ON CONFLICT (code)
+     ON CONFLICT (org_id, code)
      DO UPDATE SET name = EXCLUDED.name,
                    is_active = COALESCE(subjects.is_active, EXCLUDED.is_active),
                    updated_at = NOW()`
@@ -5061,7 +4918,7 @@ async function ensureDefaultSubject() {
   await pool.query(
     `INSERT INTO subjects (code, name, is_active)
      VALUES ('UHV', 'Universal Human Values', TRUE)
-     ON CONFLICT (code)
+     ON CONFLICT (org_id, code)
      DO UPDATE SET name = EXCLUDED.name,
                    is_active = COALESCE(subjects.is_active, EXCLUDED.is_active),
                    updated_at = NOW()`
@@ -5260,7 +5117,7 @@ async function syncAllStudentQuotas() {
        WHERE owner_reg_no IS NOT NULL
        GROUP BY owner_reg_no
      ) u ON u.reg_no = s.reg_no
-     ON CONFLICT (reg_no)
+     ON CONFLICT (org_id, reg_no)
      DO UPDATE SET quota_bytes = EXCLUDED.quota_bytes,
                    used_bytes = EXCLUDED.used_bytes,
                    updated_at = NOW()`,
@@ -5268,8 +5125,11 @@ async function syncAllStudentQuotas() {
   );
 }
 
-app.post('/students/resync', requireAuth('staff'), async (req, res, next) => {
+app.post('/students/resync', requirePermission('students.manage'), async (req, res, next) => {
   try {
+    if (currentOrgId() !== defaultOrgId) {
+      return res.status(403).json({ error: 'Resync from the bundled student list is only available to the default organization' });
+    }
     if (resyncToken) {
       const provided = req.header('x-resync-token') || '';
       if (provided !== resyncToken) {
@@ -5288,13 +5148,56 @@ app.post('/students/resync', requireAuth('staff'), async (req, res, next) => {
   }
 });
 
+registerSaasRoutes(app, {
+  pool, orgService, redisClient, requireAuth, requirePermission, requirePlatformAdmin,
+  createSession, revokeSessions, hashPassword, verifyPassword, isBcryptHash, writeAuditLog,
+  loginRateLimitMiddleware, allowSelfSignup, defaultOrgSlug,
+});
+
 app.use((err, _req, res, _next) => {
+  if (err instanceof HttpError) {
+    return res.status(err.status).json({ error: err.message, code: err.code });
+  }
   if (err && err.code === 'LIMIT_FILE_SIZE') {
     return res.status(413).json({ error: 'File too large (max 15MB)' });
   }
   console.error('API error:', err);
   res.status(500).json({ error: 'Server error' });
 });
+
+let defaultOrgId = null;
+
+/** Refuse to start if row-level security would not actually protect tenants. */
+async function verifyTenantIsolation() {
+  const role = await pool.query('SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user');
+  if (!role.rows.length || role.rows[0].rolsuper || role.rows[0].rolbypassrls) {
+    throw new Error('Tenant isolation check failed: the application database role bypasses row-level security');
+  }
+  // With no tenant context a tenant table must look empty (fail closed).
+  const probe = await pool.query('SELECT COUNT(*)::int AS n FROM students');
+  if (probe.rows[0].n !== 0) {
+    throw new Error('Tenant isolation check failed: queries without a tenant context can see tenant rows');
+  }
+}
+
+async function ensurePlatformAdmin() {
+  if (!platformAdminEmail || !platformAdminPassword) {
+    console.warn('[platform] PLATFORM_ADMIN_EMAIL / PLATFORM_ADMIN_PASSWORD not set: the platform console is unavailable until an admin exists');
+    return;
+  }
+  await runAsSystem(() => pool.query(
+    `INSERT INTO platform_admins (email, full_name, password_hash, is_active)
+     VALUES ($1, $2, $3, TRUE)
+     ON CONFLICT (email) DO UPDATE SET full_name = EXCLUDED.full_name, updated_at = NOW()`,
+    [platformAdminEmail, platformAdminName, hashPassword(platformAdminPassword)]
+  ));
+  console.log(`Ensured platform admin (password preserved if exists): ${platformAdminEmail}`);
+}
+
+async function listOrganizationIds() {
+  const r = await runAsSystem(() => pool.query('SELECT id FROM organizations ORDER BY id'));
+  return r.rows.map((row) => Number(row.id));
+}
 
 async function bootstrap() {
   redisClient.on('error', (err) => {
@@ -5304,29 +5207,44 @@ async function bootstrap() {
   await restoreLegacySessionSnapshotToRedis();
 
   await ensureSchema();
-  await ensureDefaultSubject();
-  await syncStudentsOnApiStartup();
-  await backfillStudentMetadataFromRegNo();
-  await backfillMissingStudentAuth();
-  await enforceDefaultPasswordForFirstLoginAccounts();
-  await backfillStudentPasswordHistory();
-  await upsertDefaultStaffAccount();
-  await upsertUHVStaffAccount();
-  await upsertDefaultSuperAdminAccount();
-  await backfillSubmissionSubjectId();
-  if (baselineAssignmentsOnStartup) {
-    await ensureBaselineAssignments();
-    console.log('Startup baseline assignments are enabled (BASELINE_ASSIGNMENTS_ON_STARTUP=true)');
-  } else {
-    console.log('Startup baseline assignments are disabled (BASELINE_ASSIGNMENTS_ON_STARTUP=false)');
+  ({ defaultOrgId } = await applyTenancyMigration(ownerPool, { defaultOrgSlug, defaultOrgName }));
+  await verifyTenantIsolation();
+  await ensurePlatformAdmin();
+
+  // Legacy single-institution seeding belongs to the default organization only.
+  await runInTenant(defaultOrgId, async () => {
+    await ensureDefaultSubject();
+    await syncStudentsOnApiStartup();
+    await backfillStudentMetadataFromRegNo();
+    await upsertDefaultStaffAccount();
+    await upsertUHVStaffAccount();
+    await upsertDefaultSuperAdminAccount();
+    if (baselineAssignmentsOnStartup) {
+      await ensureBaselineAssignments();
+      console.log('Startup baseline assignments are enabled (BASELINE_ASSIGNMENTS_ON_STARTUP=true)');
+    } else {
+      console.log('Startup baseline assignments are disabled (BASELINE_ASSIGNMENTS_ON_STARTUP=false)');
+    }
+    if (uhvAssignmentsOnStartup) {
+      await ensureUHVAssignments();
+      console.log('Startup UHV assignments are enabled (UHV_ASSIGNMENTS_ON_STARTUP=true)');
+    } else {
+      console.log('Startup UHV assignments are disabled (UHV_ASSIGNMENTS_ON_STARTUP=false)');
+    }
+  });
+
+  // Idempotent maintenance runs for every organization.
+  for (const orgId of await listOrganizationIds()) {
+    await runInTenant(orgId, async () => {
+      await backfillMissingStudentAuth();
+      await enforceDefaultPasswordForFirstLoginAccounts();
+      await backfillStudentPasswordHistory();
+      await backfillSubmissionSubjectId().catch((err) => {
+        if (!(err instanceof HttpError)) throw err; // org without subjects yet
+      });
+      await syncAllStudentQuotas();
+    });
   }
-  if (uhvAssignmentsOnStartup) {
-    await ensureUHVAssignments();
-    console.log('Startup UHV assignments are enabled (UHV_ASSIGNMENTS_ON_STARTUP=true)');
-  } else {
-    console.log('Startup UHV assignments are disabled (UHV_ASSIGNMENTS_ON_STARTUP=false)');
-  }
-  await syncAllStudentQuotas();
   dbReady = true;
 
   app.listen(port, '0.0.0.0', () => {
@@ -5349,7 +5267,8 @@ app.post('/internal/cleanup/uploads', async (req, res, next) => {
       return res.status(403).json({ error: 'Forbidden' });
     }
 
-    const result = await cleanupOrphanedUploadFiles();
+    // Must see every organization's uploads or it would treat their files as orphans.
+    const result = await runAsSystem(() => cleanupOrphanedUploadFiles());
     res.json({ ok: true, ...result, at: new Date().toISOString() });
   } catch (err) {
     next(err);
@@ -5371,7 +5290,7 @@ async function deleteStudentCascade(client, regNo) {
   );
 }
 
-app.post('/admin/students/bulk-delete', requireSuperAdmin, async (req, res, next) => {
+app.post('/admin/students/bulk-delete', requirePermission('students.manage'), async (req, res, next) => {
   try {
     const rawRegNos = Array.isArray(req.body?.regNos) ? req.body.regNos : [];
     const requestedRegNos = rawRegNos
@@ -5443,7 +5362,7 @@ app.post('/admin/students/bulk-delete', requireSuperAdmin, async (req, res, next
   }
 });
 
-app.delete('/admin/students', requireSuperAdmin, async (req, res, next) => {
+app.delete('/admin/students', requirePermission('students.manage'), async (req, res, next) => {
   try {
     const confirmText = String(req.body?.confirmText || '').trim();
     if (confirmText !== 'DELETE_ALL_STUDENTS') {
@@ -5496,7 +5415,7 @@ app.delete('/admin/students', requireSuperAdmin, async (req, res, next) => {
   }
 });
 
-app.post('/superadmin/password/change', requireSuperAdmin, async (req, res, next) => {
+app.post('/superadmin/password/change', requireAuth('staff'), async (req, res, next) => {
   try {
     const email = normalizeStaffEmail(req.auth?.email || '');
     const currentPassword = String(req.body?.currentPassword || '');
@@ -5553,12 +5472,13 @@ app.post('/superadmin/password/change', requireSuperAdmin, async (req, res, next
   }
 });
 
-app.get('/api/admin/analytics', requireSuperAdmin, async (req, res, next) => {
+// Registered both ways: nginx strips the /api prefix for non-auth routes.
+app.get(['/api/admin/analytics', '/admin/analytics'], requirePermission('analytics.view'), async (req, res, next) => {
   try {
     const studentRes = await pool.query('SELECT COUNT(*) AS count FROM students');
     const staffRes = await pool.query('SELECT COUNT(*) AS count FROM staff_accounts');
     
-    const liveSessions = await getLiveSessionsSnapshot();
+    const liveSessions = await getLiveSessionsSnapshot(req.auth.orgId);
     
     const activeLogins = liveSessions.length;
     const activeStudents = liveSessions.filter(s => s.role === 'student').length;
@@ -5576,7 +5496,7 @@ app.get('/api/admin/analytics', requireSuperAdmin, async (req, res, next) => {
   }
 });
 
-app.post('/superadmin/password/recover', async (req, res, next) => {
+app.post('/superadmin/password/recover', (_req, _res, next) => runAsSystem(next), async (req, res, next) => {
   try {
     if (!resyncToken) {
       return res.status(503).json({ error: 'Password recovery is not configured' });
@@ -5603,7 +5523,7 @@ app.post('/superadmin/password/recover', async (req, res, next) => {
       `UPDATE staff_accounts
        SET password_hash = $1, is_active = TRUE, updated_at = NOW()
        WHERE email = $2
-         AND (LOWER(role) = 'super admin' OR LOWER(role) = 'superadmin')
+         AND role_key = 'org_owner'
        RETURNING email, full_name, role, is_active`,
       [hashPassword(newPassword), email]
     );

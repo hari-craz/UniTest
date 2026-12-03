@@ -25,31 +25,32 @@
                     </button>
                 </div>
                 <div class="nav-group">
-                    <button type="button" class="admin-menu-btn" data-menu-target="staff" aria-selected="false" data-toggle="staff">
+                    <button type="button" class="admin-menu-btn" data-perm="staff.manage students.manage roles.manage" data-menu-target="staff" aria-selected="false" data-toggle="staff">
                         <span style="flex:1;">Staff & Imports</span> <span class="caret" style="font-size:0.8rem;transition:0.2s;">▼</span>
                     </button>
                     <div class="nav-dropdown" id="dropdown-staff" style="display:none;">
-                        <button type="button" class="nav-sub-btn" data-menu-target="staff" data-scroll-to="staff-accounts">Manage Staff Accounts</button>
-                        <button type="button" class="nav-sub-btn" data-menu-target="staff" data-scroll-to="batch-import">Student Batch Import</button>
-                        <button type="button" class="nav-sub-btn" data-menu-target="staff" data-scroll-to="manual-entry">Manual Student Entry</button>
-                        <button type="button" class="nav-sub-btn" data-menu-target="staff" data-scroll-to="registered-students">Registered Students</button>
-                        <button type="button" class="nav-sub-btn" data-menu-target="staff" data-scroll-to="registered-staff">Registered Staff Accounts</button>
+                        <button type="button" class="nav-sub-btn" data-perm="staff.manage" data-menu-target="staff" data-scroll-to="staff-accounts">Manage Staff Accounts</button>
+                        <button type="button" class="nav-sub-btn" data-perm="roles.manage" data-menu-target="staff" data-scroll-to="roles-permissions">Roles &amp; Permissions</button>
+                        <button type="button" class="nav-sub-btn" data-perm="students.manage" data-menu-target="staff" data-scroll-to="batch-import">Student Batch Import</button>
+                        <button type="button" class="nav-sub-btn" data-perm="students.manage" data-menu-target="staff" data-scroll-to="manual-entry">Manual Student Entry</button>
+                        <button type="button" class="nav-sub-btn" data-perm="students.manage" data-menu-target="staff" data-scroll-to="registered-students">Registered Students</button>
+                        <button type="button" class="nav-sub-btn" data-perm="staff.manage" data-menu-target="staff" data-scroll-to="registered-staff">Registered Staff Accounts</button>
                     </div>
                 </div>
-                <button type="button" class="admin-menu-btn" data-menu-target="assignments" aria-selected="false">
+                <button type="button" class="admin-menu-btn" data-perm="assignments.manage" data-menu-target="assignments" aria-selected="false">
                     Teacher Assignments
                 </button>
                 <div class="nav-group">
-                    <button type="button" class="admin-menu-btn" data-menu-target="operations" aria-selected="false" data-toggle="operations">
+                    <button type="button" class="admin-menu-btn" data-perm="analytics.view sessions.manage staff.manage subjects.manage audit.view" data-menu-target="operations" aria-selected="false" data-toggle="operations">
                         <span style="flex:1;">Operations & Subjects</span> <span class="caret" style="font-size:0.8rem;transition:0.2s;">▼</span>
                     </button>
                     <div class="nav-dropdown" id="dropdown-operations" style="display:none;">
-                        <button type="button" class="nav-sub-btn" data-menu-target="operations" data-scroll-to="live-data">Live Data Integrity</button>
-                        <button type="button" class="nav-sub-btn" data-menu-target="operations" data-scroll-to="live-users">Live Users On Website</button>
-                        <button type="button" class="nav-sub-btn" data-menu-target="operations" data-scroll-to="opsStaffActionForm">Staff Quick Actions</button>
-                        <button type="button" class="nav-sub-btn" data-menu-target="operations" data-scroll-to="opsSubjectForm">Subject Management</button>
-                        <button type="button" class="nav-sub-btn" data-menu-target="operations" data-scroll-to="active-subject-list">Active Subject List</button>
-                        <button type="button" class="nav-sub-btn" data-menu-target="operations" data-scroll-to="security-audit-trail">Security Audit Trail</button>
+                        <button type="button" class="nav-sub-btn" data-perm="analytics.view" data-menu-target="operations" data-scroll-to="live-data">Live Data Integrity</button>
+                        <button type="button" class="nav-sub-btn" data-perm="sessions.manage" data-menu-target="operations" data-scroll-to="live-users">Live Users On Website</button>
+                        <button type="button" class="nav-sub-btn" data-perm="staff.manage" data-menu-target="operations" data-scroll-to="opsStaffActionForm">Staff Quick Actions</button>
+                        <button type="button" class="nav-sub-btn" data-perm="subjects.manage" data-menu-target="operations" data-scroll-to="opsSubjectForm">Subject Management</button>
+                        <button type="button" class="nav-sub-btn" data-perm="subjects.manage" data-menu-target="operations" data-scroll-to="active-subject-list">Active Subject List</button>
+                        <button type="button" class="nav-sub-btn" data-perm="audit.view" data-menu-target="operations" data-scroll-to="security-audit-trail">Security Audit Trail</button>
                     </div>
                 </div>
                 <div class="nav-group">
@@ -65,9 +66,9 @@
                     </button>
                     <div class="nav-dropdown" id="dropdown-passwords" style="display:none;">
                         <button type="button" class="nav-sub-btn" data-menu-target="passwords" data-scroll-to="change-superadmin">Change Super Admin Password</button>
-                        <button type="button" class="nav-sub-btn" data-menu-target="passwords" data-scroll-to="search-student">Update Student Password</button>
-                        <button type="button" class="nav-sub-btn" data-menu-target="passwords" data-scroll-to="password-status">Password Status Summary</button>
-                        <button type="button" class="nav-sub-btn" data-menu-target="passwords" data-scroll-to="password-records">Student Password Records</button>
+                        <button type="button" class="nav-sub-btn" data-perm="students.passwords" data-menu-target="passwords" data-scroll-to="search-student">Update Student Password</button>
+                        <button type="button" class="nav-sub-btn" data-perm="students.passwords" data-menu-target="passwords" data-scroll-to="password-status">Password Status Summary</button>
+                        <button type="button" class="nav-sub-btn" data-perm="students.passwords" data-menu-target="passwords" data-scroll-to="password-records">Student Password Records</button>
                     </div>
                 </div>
             </nav>
@@ -87,14 +88,18 @@
                 </svg>
             </button>
             <div class="title-block" style="flex: 1;">
-                <p class="eyebrow">UNITEST CONTROL HUB</p>
-                <h1>Super Admin Console</h1>
+                <p class="eyebrow">UNITEST CONTROL HUB · <span id="orgBadge">—</span></p>
+                <h1 id="consoleTitle">Admin Console</h1>
             </div>
             <p id="welcome">Welcome</p>
         </header>
 
         <!-- ANALYTICS PANEL -->
         <section class="menu-panel active" data-panel="analytics" id="panel-analytics">
+            <section class="card" id="plan-usage" style="display:none;">
+                <h2 style="margin:0 0 14px;">Plan &amp; Usage</h2>
+                <div id="planUsageBody" class="list"></div>
+            </section>
             <section class="card" id="analytics-overview">
                 <div class="head-row" style="margin-bottom: 20px;">
                     <h2 style="margin:0;">System Analytics</h2>
@@ -141,7 +146,7 @@
                         <div class="row">
                             <div class="col">
                                 <label for="staffRole">Role</label>
-                                <input id="staffRole" type="text" value="Chemistry Teacher" required />
+                                <select id="staffRole" required><option value="teacher">Teacher</option></select>
                             </div>
                             <div class="col">
                                 <label for="staffPassword">Account Password</label>
@@ -150,6 +155,28 @@
                         </div>
                         <button class="btn primary" type="submit">Create / Update Staff</button>
                         <p id="staffMsg" class="msg"></p>
+                    </form>
+                </section>
+
+                <section class="card" id="roles-permissions" style="display:none;">
+                    <h2>Roles &amp; Permissions</h2>
+                    <p class="meta">Built-in roles are fixed. Create custom roles to give staff exactly the access they need — nobody can grant permissions they do not hold themselves.</p>
+                    <div id="rolesList" class="list"></div>
+                    <form id="roleForm" class="form" novalidate style="margin-top:16px;">
+                        <div class="row">
+                            <div class="col">
+                                <label for="roleKey">Role key</label>
+                                <input id="roleKey" type="text" placeholder="e.g. exam_cell" required />
+                            </div>
+                            <div class="col">
+                                <label for="roleName">Display name</label>
+                                <input id="roleName" type="text" placeholder="e.g. Exam Cell" required />
+                            </div>
+                        </div>
+                        <label>Permissions</label>
+                        <div id="rolePermGrid" class="perm-grid"></div>
+                        <button class="btn primary" type="submit">Create Role</button>
+                        <p id="roleMsg" class="msg"></p>
                     </form>
                 </section>
 
@@ -261,6 +288,7 @@
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
     <script src="superadmin-dashboard.js?v=20260404c"></script>
+    <script src="saas-admin.js?v=20261203a"></script>
 </body>
 
 </html>

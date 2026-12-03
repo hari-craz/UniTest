@@ -56,7 +56,7 @@ function createSessionManager({ redisClient, authUtils, sessionStoreFilePath, se
     return null;
   }
 
-  async function getLiveSessionsSnapshot() {
+  async function getLiveSessionsSnapshot(orgId = null) {
     const now = Date.now();
     const keys = await redisClient.keys(`${redisSessionKeyPrefix}*`);
     const rows = [];
@@ -66,8 +66,11 @@ function createSessionManager({ redisClient, authUtils, sessionStoreFilePath, se
       if (!raw) continue;
       const session = JSON.parse(raw);
       if (!session || Number(session.expiresAt || 0) <= now) continue;
+      // Tenant admins only ever see their own organization's sessions.
+      if (orgId !== null && Number(session.orgId) !== Number(orgId)) continue;
       rows.push({
         token,
+        orgId: session.orgId || null,
         role: session.role,
         regNo: session.regNo || null,
         email: session.email || null,
@@ -78,6 +81,33 @@ function createSessionManager({ redisClient, authUtils, sessionStoreFilePath, se
       });
     }
     return rows;
+  }
+
+  /**
+   * Revoke sessions by token and/or user identifier (reg no or email).
+   * When `orgId` is given only that organization's sessions can be touched.
+   */
+  async function revokeSessions({ orgId = null, token = '', userIdentifier = '' }) {
+    let revoked = 0;
+    const keys = await redisClient.keys(`${redisSessionKeyPrefix}*`);
+    for (const key of keys) {
+      const raw = await redisClient.get(key);
+      if (!raw) continue;
+      const session = JSON.parse(raw);
+      if (orgId !== null && Number(session?.orgId) !== Number(orgId)) continue;
+      const sessionToken = key.slice(redisSessionKeyPrefix.length);
+      const matchesToken = token && sessionToken === token;
+      const matchesUser = userIdentifier && (
+        String(session?.regNo || '').toLowerCase() === userIdentifier
+        || String(session?.email || '').toLowerCase() === userIdentifier
+      );
+      if (matchesToken || matchesUser) {
+        await redisClient.del(key);
+        revoked += 1;
+      }
+    }
+    if (revoked > 0) await writeLegacySessionSnapshot();
+    return revoked;
   }
 
   async function writeLegacySessionSnapshot() {
@@ -135,6 +165,7 @@ function createSessionManager({ redisClient, authUtils, sessionStoreFilePath, se
     getBearerTokenFromRequest,
     getSessionFromRequest,
     getLiveSessionsSnapshot,
+    revokeSessions,
     writeLegacySessionSnapshot,
     restoreLegacySessionSnapshotToRedis,
     redisSessionKeyPrefix,

@@ -99,6 +99,9 @@ function initForm() {
       email: payload.staff.email,
       name: payload.staff.name,
       role: payload.staff.role,
+      roleKey: payload.staff.roleKey,
+      permissions: payload.permissions || [],
+      org: payload.org || null,
       token: payload.token,
       loggedInAt: new Date().toISOString(),
     }));

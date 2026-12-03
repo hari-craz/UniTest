@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Register your institution - Unitest</title>
+  <link rel="stylesheet" href="platform.css?v=20261203a" />
+</head>
+<body>
+  <main class="login" style="max-width:460px">
+    <form class="card" id="signupForm" novalidate>
+      <h1 style="margin:0">Register your institution</h1>
+      <p style="margin:0;color:var(--muted)">Start on the Free plan. You become the organization owner and can invite staff and students afterwards.</p>
+      <label>Institution name<input id="name" required autocomplete="organization" /></label>
+      <label>Institution code<input id="slug" required placeholder="my-college" pattern="[a-z0-9][a-z0-9-]{1,38}[a-z0-9]" autocapitalize="none" spellcheck="false" />
+        <small style="color:var(--muted)">Students use this code to sign in. Lowercase letters, digits and hyphens.</small></label>
+      <label>Your name<input id="ownerName" required autocomplete="name" /></label>
+      <label>Your email<input id="ownerEmail" type="email" required autocomplete="email" /></label>
+      <label>Password (min 8 characters)<input id="ownerPw" type="password" minlength="8" required autocomplete="new-password" /></label>
+      <p class="msg" id="msg" role="status"></p>
+      <button type="submit" id="btn">Create organization</button>
+      <p style="margin:0"><a href="login.html">Back to sign in</a></p>
+    </form>
+  </main>
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const say = (t, ok) => { $('msg').textContent = t; $('msg').className = `msg ${ok ? 'ok' : 'err'}`; };
+      $('signupForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        $('btn').disabled = true;
+        try {
+          const res = await fetch('/api/orgs/signup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: $('name').value.trim(), slug: $('slug').value.trim().toLowerCase(),
+              ownerName: $('ownerName').value.trim(), ownerEmail: $('ownerEmail').value.trim(), ownerPassword: $('ownerPw').value,
+            }),
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(body.error || 'Could not create the organization');
+          try { localStorage.setItem('unitest_org', body.org.slug); } catch (_e) { /* ignore */ }
+          say('Organization created. Redirecting to sign in…', true);
+          setTimeout(() => { window.location.href = 'login.html'; }, 1200);
+        } catch (err) {
+          say(err.message, false);
+          $('btn').disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

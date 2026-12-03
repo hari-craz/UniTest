@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Platform Console Login - Unitest</title>
+  <meta name="robots" content="noindex" />
+  <link rel="stylesheet" href="platform.css?v=20261203a" />
+</head>
+<body>
+  <main class="login">
+    <form class="card" id="loginForm" novalidate>
+      <h1 style="margin:0">Platform Console</h1>
+      <p style="margin:0;color:var(--muted)">For Unitest operators only.</p>
+      <label>Email<input id="email" type="email" autocomplete="username" required /></label>
+      <label>Password<input id="password" type="password" autocomplete="current-password" required /></label>
+      <p class="msg err" id="err" role="alert"></p>
+      <button type="submit" id="btn">Sign in</button>
+    </form>
+  </main>
+  <script src="platform-login.js?v=20261203a"></script>
+</body>
+</html>

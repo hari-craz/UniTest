@@ -98,7 +98,7 @@
         try {
             const payload = await apiStaffLogin(email, password);
             const role = String(payload?.staff?.role || '');
-            if (!/admin/i.test(role)) {
+            if (!payload.isAdmin && !/admin/i.test(role)) {
                 errEl.textContent = 'This account is not authorized for super admin access';
                 showToast('Access denied');
                 setLoading(false);
@@ -111,6 +111,9 @@
                 email: payload.staff.email,
                 name: payload.staff.name,
                 role: payload.staff.role,
+                roleKey: payload.staff.roleKey,
+                permissions: payload.permissions || [],
+                org: payload.org || null,
                 token: payload.token,
             });
 

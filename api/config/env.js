@@ -53,8 +53,22 @@ const uhvStaffPassword = requiredEnv('UHV_STAFF_PASSWORD');
 const uhvStaffName = process.env.UHV_STAFF_NAME || 'Vijayakumar';
 const uhvStaffRole = process.env.UHV_STAFF_ROLE || 'UHV Teacher';
 
+// Multi-tenancy / SaaS
+const defaultOrgSlug = String(process.env.DEFAULT_ORG_SLUG || 'default').trim().toLowerCase();
+const defaultOrgName = process.env.DEFAULT_ORG_NAME || 'Default Organization';
+const allowSelfSignup = String(process.env.ALLOW_SELF_SIGNUP || 'false').trim().toLowerCase() === 'true';
+const platformAdminEmail = String(process.env.PLATFORM_ADMIN_EMAIL || '').trim().toLowerCase();
+const platformAdminPassword = String(process.env.PLATFORM_ADMIN_PASSWORD || '');
+const platformAdminName = process.env.PLATFORM_ADMIN_NAME || 'Platform Admin';
+
 module.exports = {
   requiredEnv,
+  defaultOrgSlug,
+  defaultOrgName,
+  allowSelfSignup,
+  platformAdminEmail,
+  platformAdminPassword,
+  platformAdminName,
   port,
   authPepper,
   fileUrlSigningSecret,

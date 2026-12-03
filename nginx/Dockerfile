@@ -10,8 +10,12 @@ COPY superadmin-login.html /usr/share/nginx/html/superadmin-login.html
 COPY staff-dashboard.html /usr/share/nginx/html/staff-dashboard.html
 COPY superadmin-dashboard.html /usr/share/nginx/html/superadmin-dashboard.html
 COPY grade.html /usr/share/nginx/html/grade.html
+COPY platform.html /usr/share/nginx/html/platform.html
+COPY platform-login.html /usr/share/nginx/html/platform-login.html
+COPY org-signup.html /usr/share/nginx/html/org-signup.html
 
 COPY grade.css /usr/share/nginx/html/grade.css
+COPY platform.css /usr/share/nginx/html/platform.css
 COPY login.css /usr/share/nginx/html/login.css
 COPY splash.css /usr/share/nginx/html/splash.css
 COPY staff-dashboard.css /usr/share/nginx/html/staff-dashboard.css
@@ -23,6 +27,9 @@ COPY student-login.css /usr/share/nginx/html/student-login.css
 
 COPY students-db.js /usr/share/nginx/html/students-db.js
 COPY grade.js /usr/share/nginx/html/grade.js
+COPY platform.js /usr/share/nginx/html/platform.js
+COPY platform-login.js /usr/share/nginx/html/platform-login.js
+COPY saas-admin.js /usr/share/nginx/html/saas-admin.js
 COPY login.js /usr/share/nginx/html/login.js
 COPY splash.js /usr/share/nginx/html/splash.js
 COPY staff-dashboard.js /usr/share/nginx/html/staff-dashboard.js

@@ -92,7 +92,7 @@
             list.innerHTML = staff.map((s) => `
                 <div class="list-item" style="display:flex;justify-content:space-between;align-items:center;">
                     <div style="flex:1;">
-                        <div class="name">${escapeHtml(s.full_name)} <span style="color:#9db6e8">(${escapeHtml(s.role)})</span></div>
+                        <div class="name">${escapeHtml(s.full_name)} <span style="color:#9db6e8">(${escapeHtml(s.role)}${s.role_key ? ` · ${escapeHtml(s.role_key)}` : ''})</span></div>
                         <div class="meta">${escapeHtml(s.email)} · ${s.is_active ? '✓ Active' : '✗ Inactive'}</div>
                     </div>
                     <button class="btn ghost staff-remove-btn" data-email="${escapeHtml(s.email)}" data-name="${escapeHtml(s.full_name)}" type="button" ${s.is_active ? '' : 'disabled'} style="padding:6px 10px;font-size:0.85rem;${s.is_active ? '' : 'opacity:0.5;cursor:not-allowed;'}">Remove</button>
@@ -323,7 +323,7 @@
 
         const email = String(document.getElementById('staffEmail').value || '').trim();
         const fullName = String(document.getElementById('staffName').value || '').trim();
-        const role = String(document.getElementById('staffRole').value || '').trim() || 'Chemistry Teacher';
+        const roleKey = String(document.getElementById('staffRole').value || '').trim() || 'teacher';
         const password = String(document.getElementById('staffPassword').value || '');
 
         if (!email || !fullName || !password) {
@@ -336,7 +336,7 @@
             const payload = await apiJson('/api/admin/staff', {
                 method: 'POST',
                 headers: authHeaders({ 'Content-Type': 'application/json' }),
-                body: JSON.stringify({ email, fullName, role, password }),
+                body: JSON.stringify({ email, fullName, roleKey, password }),
             });
 
             msg.style.color = '#9de9ff';

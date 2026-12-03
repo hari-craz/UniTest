@@ -59,6 +59,17 @@
         <span class="field-err" id="loginIdErr"></span>
 
         <div class="field-group">
+          <div class="field-icon" style="background:var(--blue-grad)">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2">
+              <path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-6h6v6" />
+            </svg>
+          </div>
+          <input id="loginOrg" type="text" placeholder="Institution code (students)" autocomplete="organization"
+            autocapitalize="none" spellcheck="false" />
+        </div>
+        <span class="field-err" id="loginOrgErr"></span>
+
+        <div class="field-group">
           <div class="field-icon" style="background:var(--teal-grad)">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2">
               <rect x="3" y="11" width="18" height="11" rx="2" />
@@ -77,6 +88,7 @@
 
         <p class="login-hint">🔎 System auto-detects Student / Staff / Super Admin and redirects to the correct page.
         </p>
+        <p class="login-hint" id="signupHint" hidden>New institution? <a href="org-signup.html">Register your organization</a></p>
 
         <button type="submit" class="login-btn" id="unifiedBtnLogin">
           <span class="btn-inner">
