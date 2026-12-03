@@ -120,8 +120,8 @@ institution code.
   database rows plus authorization, not by per-tenant folders or buckets.
 * The bundled `students-db.js` list, `STUDENTS_SYNC_ON_STARTUP`, and
   `/students/resync` apply to the default organization only.
-* The organization-settings API (`PATCH /org`) has no UI yet, and per-user permission
-  overrides are still edited as JSON in *Operations*.
+* Organization settings in the UI only cover the display name (`PATCH /org` also accepts a
+  free-form `settings` object that nothing reads yet).
 * `api/__tests__/auth.integration.test.js` predates this work and calls routes without
   the `/api` prefix, so it does not pass against the current server regardless of
   tenancy.

@@ -254,11 +254,13 @@ function registerSaasRoutes(app, deps) {
     if (settings !== undefined && (typeof settings !== 'object' || Array.isArray(settings) || settings === null)) {
       return res.status(400).json({ error: 'settings must be an object' });
     }
-    const updated = await pool.query(
+    // Tenants may read but not write their own organization row under RLS, so this one
+    // statement runs in the trusted system context, pinned to the caller's own org id.
+    const updated = await runAsSystem(() => pool.query(
       `UPDATE organizations SET name = COALESCE($1, name), settings = COALESCE($2::jsonb, settings), updated_at = NOW()
        WHERE id = $3 RETURNING id, slug, name, settings`,
       [name, settings === undefined ? null : JSON.stringify(settings), req.auth.orgId]
-    );
+    ));
     orgService.invalidate(req.auth.orgId);
     await writeAuditLog({ actor: req.auth.email, action: 'org.update', targetType: 'organization', targetId: req.auth.orgId, afterJson: updated.rows[0] });
     res.json({ ok: true, org: updated.rows[0] });

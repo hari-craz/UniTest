@@ -1,4 +1,7 @@
 import { useState } from 'react';
+import { ConfirmDialog } from '../ui/Modal.jsx';
+import TypeToConfirm from './TypeToConfirm.jsx';
+import { useShell } from '../layout/AppShell.jsx';
 import Button from '../ui/Button.jsx';
 import EmptyState from '../ui/EmptyState.jsx';
 import FormField from '../ui/FormField.jsx';
@@ -53,6 +56,10 @@ function ago(ts) {
 }
 
 export function LiveUsersPanel() {
+  const toast = useToast();
+  const { can, session } = useShell();
+  const [target, setTarget] = useState(null);
+  const [ending, setEnding] = useState(false);
   const live = useFetch(({ signal }) => adminApi.liveUsers(signal), []);
   useAutoRefresh(live.reload, 10000);
   const now = Date.now();
@@ -83,6 +90,9 @@ export function LiveUsersPanel() {
                   <div className="row-item" key={`${id}-${i}`}>
                     <div className="grow"><strong>{id}</strong><small>{student ? 'Student' : 'Staff'}{s.name && s.name !== id ? ` · ${s.name}` : ''}</small></div>
                     <span className="muted">Active {ago(s.lastSeenAt)}</span>
+                    {can('sessions.manage') && s.token && s.token !== session?.token && (
+                      <Button size="sm" variant="secondary" className="mini" icon="logout" aria-label={`Sign out ${id}`} onClick={() => setTarget({ id, token: s.token })}>Sign out</Button>
+                    )}
                   </div>
                 );
               })}
@@ -90,6 +100,19 @@ export function LiveUsersPanel() {
           )}
         </>
       )}
+      <ConfirmDialog
+        open={Boolean(target)}
+        title="Sign this person out?"
+        message={target ? `${target.id} will be signed out of this session straight away and will need to sign in again.` : ''}
+        confirmLabel="Sign out"
+        danger
+        loading={ending}
+        onConfirm={async () => {
+          setEnding(true);
+          try { await adminApi.forceLogout(target.token); toast.success(`${target.id} signed out`); setTarget(null); live.reload(); } catch (err) { toast.error(err.message || 'Failed'); } finally { setEnding(false); }
+        }}
+        onCancel={() => setTarget(null)}
+      />
     </section>
   );
 }
@@ -198,30 +221,106 @@ export function AuditPanel() {
 
 export function BackupPanel() {
   const toast = useToast();
+  const { can } = useShell();
+  const list = useFetch(({ signal }) => adminApi.backups(signal), []);
   const [busy, setBusy] = useState(false);
-  const [backup, setBackup] = useState(null);
-  const [downloading, setDownloading] = useState(false);
+  const [downloading, setDownloading] = useState(null);
+  const [restoreFor, setRestoreFor] = useState(null);
+  const [wipeOpen, setWipeOpen] = useState(false);
+  const [working, setWorking] = useState(false);
 
   const create = async () => {
     setBusy(true);
-    try { setBackup(await adminApi.createBackup()); toast.success('Backup created'); } catch (err) { toast.error(err.message || 'Backup failed'); } finally { setBusy(false); }
+    try { await adminApi.createBackup(); toast.success('Backup created'); list.reload(); } catch (err) { toast.error(err.message || 'Backup failed'); } finally { setBusy(false); }
   };
-  const download = async () => {
-    setDownloading(true);
-    try { await adminApi.downloadBackup(backup); } catch (err) { toast.error(err.message || 'Download failed'); } finally { setDownloading(false); }
+  const download = async (b) => {
+    setDownloading(b.id);
+    try { await adminApi.downloadBackup(b); } catch (err) { toast.error(err.message || 'Download failed'); } finally { setDownloading(null); }
+  };
+  const restore = async () => {
+    setWorking(true);
+    try { await adminApi.restoreBackup(restoreFor.id); toast.success('Data restored from backup'); setRestoreFor(null); } catch (err) { toast.error(err.message || 'Restore failed'); } finally { setWorking(false); }
+  };
+  const wipe = async () => {
+    setWorking(true);
+    try { await adminApi.wipeData(); toast.success('Organization data wiped'); setWipeOpen(false); } catch (err) { toast.error(err.message || 'Wipe failed'); } finally { setWorking(false); }
   };
 
+  const backups = list.data || [];
   return (
-    <section className="card panel" aria-labelledby="bk-h">
-      <h2 id="bk-h">Backup</h2>
-      <p className="muted">Creates a snapshot of this organization's data only, and stores it on the server. Download it to keep a copy of your own.</p>
-      <div><Button icon="database" loading={busy} onClick={create}>Create backup now</Button></div>
-      {backup && (
-        <div className="row-item">
-          <div className="grow"><strong>{backup.file_name}</strong><small>{formatBytes(backup.file_size)} · {formatDateTime(backup.created_at)} · SHA-256 {String(backup.checksum || '').slice(0, 12)}…</small></div>
-          <Button size="sm" variant="secondary" icon="download" loading={downloading} onClick={download}>Download</Button>
+    <>
+      <section className="card panel" aria-labelledby="bk-h">
+        <div className="panel-head">
+          <h2 id="bk-h">Backups</h2>
+          <Button icon="database" loading={busy} onClick={create}>Create backup now</Button>
         </div>
+        <p className="muted">A backup is a snapshot of this organization's data only, kept on the server. Download one to keep your own copy.</p>
+        {list.loading && <SkeletonRows rows={2} cols={1} />}
+        <Err state={list} />
+        {!list.loading && !backups.length && !list.error && <EmptyState compact icon="database" title="No backups yet">Create one before making large changes.</EmptyState>}
+        <div className="rows">
+          {backups.map((b) => (
+            <div className="row-item" key={b.id}>
+              <div className="grow"><strong>{b.file_name}</strong><small>{formatBytes(Number(b.file_size))} · {formatDateTime(b.created_at)} · by {b.created_by || 'unknown'} · SHA-256 {String(b.checksum || '').slice(0, 12)}…</small></div>
+              <div className="row-actions">
+                <Button size="sm" variant="secondary" className="mini" icon="download" loading={downloading === b.id} onClick={() => download(b)}>Download</Button>
+                {can('database.restore') && <Button size="sm" variant="secondary" className="mini" icon="refresh" onClick={() => setRestoreFor(b)}>Restore</Button>}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {can('database.wipe') && (
+        <section className="card panel danger-zone" aria-labelledby="wipe-h">
+          <h2 id="wipe-h">Danger zone</h2>
+          <p className="muted">Wiping removes every student, submission, message and assignment in this organization. Staff accounts, roles and backups are kept. Create a backup first.</p>
+          <div><Button variant="danger" icon="trash" onClick={() => setWipeOpen(true)}>Wipe organization data</Button></div>
+        </section>
       )}
-    </section>
+
+      <TypeToConfirm
+        open={Boolean(restoreFor)}
+        title="Restore this backup?"
+        message={restoreFor ? `All current data in this organization is replaced with the contents of ${restoreFor.file_name}. Anything created after ${formatDateTime(restoreFor.created_at)} is lost.` : ''}
+        phrase="RESTORE DATABASE"
+        confirmLabel="Restore"
+        loading={working}
+        onConfirm={restore}
+        onCancel={() => setRestoreFor(null)}
+      />
+      <TypeToConfirm
+        open={wipeOpen}
+        title="Wipe all organization data?"
+        message="This permanently deletes every student, submission, message and assignment. It cannot be undone unless you have a backup."
+        phrase="WIPE DATABASE"
+        confirmLabel="Wipe data"
+        loading={working}
+        onConfirm={wipe}
+        onCancel={() => setWipeOpen(false)}
+      />
+    </>
+  );
+}
+
+export function OrgPanel() {
+  const toast = useToast();
+  const { org } = useShell();
+  const [name, setName] = useState(org?.name || '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const save = async (e) => {
+    e.preventDefault();
+    if (!name.trim()) { setError('Enter an organization name'); return; }
+    setBusy(true);
+    try { await adminApi.updateOrg({ name: name.trim() }); toast.success('Organization updated. The new name shows after your next sign-in.'); } catch (err) { toast.error(err.message || 'Failed to save'); } finally { setBusy(false); }
+  };
+  return (
+    <form className="card panel" onSubmit={save} noValidate aria-labelledby="org-h">
+      <h2 id="org-h">Organization</h2>
+      <p className="muted">The name students and staff see. The sign-in code ({org?.slug || '—'}) cannot be changed here.</p>
+      <FormField label="Organization name" value={name} onChange={(e) => { setName(e.target.value); setError(''); }} error={error} />
+      <div><Button type="submit" loading={busy}>Save</Button></div>
+    </form>
   );
 }

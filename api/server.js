@@ -470,8 +470,17 @@ async function readTableForBackup(tableName) {
 async function restoreTableRows(client, tableName, rows) {
   if (!Array.isArray(rows) || !rows.length) return;
   const columns = Object.keys(rows[0]);
+  // node-pg sends JS arrays as Postgres arrays, which is wrong for json/jsonb columns.
+  const jsonCols = new Set((await client.query(
+    `SELECT column_name FROM information_schema.columns
+     WHERE table_schema = current_schema() AND table_name = $1 AND data_type IN ('json', 'jsonb')`,
+    [tableName]
+  )).rows.map((r) => r.column_name));
   for (const row of rows) {
-    const values = columns.map((col) => row[col]);
+    const values = columns.map((col) => {
+      const v = row[col];
+      return jsonCols.has(col) && v !== null && v !== undefined && typeof v !== 'string' ? JSON.stringify(v) : v;
+    });
     const placeholders = values.map((_, idx) => `$${idx + 1}`).join(', ');
     const cols = columns.join(', ');
     await client.query(`INSERT INTO ${tableName} (${cols}) VALUES (${placeholders})`, values);
@@ -2404,6 +2413,20 @@ app.post('/superadmin/database/backup', requirePermission('database.backup'), as
     );
 
     res.json({ ok: true, backup: result.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/superadmin/database/backups', requirePermission('database.backup'), async (_req, res, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT id, file_name, file_size, checksum, created_by, created_at
+       FROM system_backups
+       ORDER BY created_at DESC
+       LIMIT 50`
+    );
+    res.json({ backups: result.rows });
   } catch (err) {
     next(err);
   }

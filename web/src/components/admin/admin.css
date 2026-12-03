@@ -71,3 +71,16 @@
   .row-item .grow { flex: 1 1 100%; }
   .row-item .select { flex: 1; min-width: 0; }
 }
+
+/* per-person overrides */
+.ov-list { display: grid; gap: 4px; max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-2); }
+.ov-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.ov-row:last-child { border-bottom: 0; }
+.ov-text code { font-size: .8rem; font-weight: 600; }
+.ov-text small { display: block; color: var(--muted); font-size: .78rem; line-height: 1.35; }
+.ov-select { width: auto; min-width: 150px; min-height: 40px; }
+@media (max-width: 600px) { .ov-row { flex-direction: column; align-items: stretch; gap: 8px; } .ov-select { width: 100%; min-height: 44px; } }
+
+/* danger zone */
+.danger-zone { border-color: var(--danger); }
+.danger-zone h2 { color: var(--danger); }

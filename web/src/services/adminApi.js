@@ -31,6 +31,13 @@ export const adminApi = {
   setStaffActive: (email, active) => a(`/api/admin/staff/${encodeURIComponent(email)}/${active ? 'activate' : 'deactivate'}`, { method: 'POST' }),
   resetStaffPassword: (email, password) => json(`/api/admin/staff/${encodeURIComponent(email)}/reset-password`, 'PATCH', { password }),
 
+  /* organisation settings */
+  updateOrg: (patch) => json('/api/org', 'PATCH', patch),
+
+  /* per-person overrides */
+  rolePolicies: async (signal) => (await a('/api/admin/role-policies', { signal })).policies || [],
+  saveRolePolicy: (email, permissions) => json(`/api/admin/role-policies/${encodeURIComponent(email)}`, 'POST', { permissions }),
+
   /* roles */
   roles: (signal) => a('/api/admin/roles', { signal }), // { roles, permissions }
   createRole: ({ key, name, permissions }) => json('/api/admin/roles', 'POST', { key, name, permissions }),
@@ -69,6 +76,10 @@ export const adminApi = {
   dbStatus: (signal) => a('/api/superadmin/db-status', { signal }),
   liveUsers: (signal) => a('/api/superadmin/active-users/live', { signal }),
   audit: async (limit, signal) => (await a('/api/superadmin/audit-logs', { params: { limit }, signal })).logs || [],
+  backups: async (signal) => (await a('/api/superadmin/database/backups', { signal })).backups || [],
+  restoreBackup: (backupId) => json('/api/superadmin/database/restore', 'POST', { backupId, confirmation: 'RESTORE DATABASE' }),
+  wipeData: () => json('/api/superadmin/database/wipe', 'POST', { confirmation: 'WIPE DATABASE' }),
+  forceLogout: (token) => json('/api/superadmin/active-users/force-logout', 'POST', { token }),
   createBackup: async () => (await json('/api/superadmin/database/backup', 'POST', {})).backup,
   downloadBackup: async (backup) => downloadBlob(await a(`/api/superadmin/database/backup/${backup.id}/download`, { raw: true }), backup.file_name || 'backup.json'),
 };

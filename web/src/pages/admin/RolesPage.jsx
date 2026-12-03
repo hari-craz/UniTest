@@ -6,6 +6,7 @@ import FormField from '../../components/ui/FormField.jsx';
 import { ConfirmDialog } from '../../components/ui/Modal.jsx';
 import { SkeletonRows } from '../../components/ui/Skeleton.jsx';
 import { useToast } from '../../components/ui/Toast.jsx';
+import OverridesPanel from '../../components/admin/OverridesPanel.jsx';
 import Gate from '../../components/admin/Gate.jsx';
 import { useShell } from '../../components/layout/AppShell.jsx';
 import { useFetch } from '../../hooks/useFetch.js';
@@ -109,6 +110,7 @@ export default function RolesPage() {
           </fieldset>
           <div><Button type="submit" loading={busy} icon="plus">Create role</Button></div>
         </form>
+        {catalog.length > 0 && <OverridesPanel catalog={catalog} roles={roles} />}
       </Gate>
       <ConfirmDialog
         open={Boolean(toDelete)}

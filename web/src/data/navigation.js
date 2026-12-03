@@ -29,7 +29,7 @@ export const NAV = {
       { to: '/admin/assignments', label: 'Assignments', icon: 'book', perm: 'assignments.manage subjects.manage' },
       { to: '/admin/passwords', label: 'Passwords', icon: 'key' }, // everyone can change their own password
       { to: '/admin/roles', label: 'Roles', icon: 'shield', perm: 'roles.manage' },
-      { to: '/admin/operations', label: 'Operations', icon: 'server', perm: 'analytics.view sessions.manage subjects.manage audit.view database.backup' },
+      { to: '/admin/operations', label: 'Operations', icon: 'server', perm: 'analytics.view sessions.manage subjects.manage audit.view database.backup org.manage' },
     ],
     tabs: ['/admin', '/admin/staff', '/admin/assignments'],
   },

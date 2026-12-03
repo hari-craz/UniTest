@@ -224,6 +224,24 @@ async function main() {
   assert.strictEqual(bk.status, 200);
   assert.strictEqual((await api('POST', '/superadmin/database/restore', { token: ownerA, body: { backupId: bk.data.backup.id, confirmation: 'RESTORE DATABASE' } })).status, 404, "A cannot even see B's backups");
 
+  // restore round trip: the owner can list their own backups, wipe, then restore
+  const listed = await api('GET', '/superadmin/database/backups', { token: ownerB });
+  assert.strictEqual(listed.status, 200);
+  assert(listed.data.backups.some((b) => String(b.id) === String(bk.data.backup.id)), 'own backup is listed');
+  assert((await api('GET', '/superadmin/database/backups', { token: ownerA })).data.backups.every((b) => String(b.id) !== String(bk.data.backup.id)), "A's list does not include B's backup");
+  assert.strictEqual((await api('POST', '/superadmin/database/wipe', { token: ownerB, body: { confirmation: 'WIPE DATABASE' } })).status, 200);
+  assert.strictEqual((await api('GET', '/admin/students', { token: ownerB })).data.students.length, 0, 'B wiped');
+  const restored = await api('POST', '/superadmin/database/restore', { token: ownerB, body: { backupId: bk.data.backup.id, confirmation: 'RESTORE DATABASE' } });
+  assert.strictEqual(restored.status, 200, JSON.stringify(restored.data));
+  assert.strictEqual((await api('GET', '/admin/students', { token: ownerB })).data.students.length, 1, 'B restored from backup');
+
+  // an owner can rename their own organization, and only their own
+  const renamed = await api('PATCH', '/org', { token: ownerB, body: { name: 'Beta Renamed' } });
+  assert.strictEqual(renamed.status, 200, JSON.stringify(renamed.data));
+  assert.strictEqual((await api('GET', '/org', { token: ownerB })).data.org.name, 'Beta Renamed');
+  assert.notStrictEqual((await api('GET', '/org', { token: ownerA })).data.org.name, 'Beta Renamed', 'A unaffected by B rename');
+  assert.strictEqual((await api('PATCH', '/org', { token: ownerB, body: { name: '   ' } })).status, 400, 'empty name rejected');
+
   // self-service signup + public lookup
   const su = await api('POST', '/orgs/signup', { body: { slug: `self-${run}`, name: 'Self Serve', ownerEmail: `me@self-${run}.test`, ownerName: 'Me', ownerPassword: 'OwnerPass123' } });
   assert.strictEqual(su.status, 201, JSON.stringify(su.data));
