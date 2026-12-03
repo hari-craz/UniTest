@@ -44,10 +44,12 @@ export const studentApi = {
   },
 
   /** Upload answer-sheet files with progress. Resolves to the list of stored file URLs. */
-  uploadFiles(files, onProgress) {
+  uploadFiles(files, onProgress, subjectId) {
     const token = readSession('student')?.token;
     if (!token) return Promise.reject(new Error('Unauthorized'));
     const form = new FormData();
+    // subjectId must come before the files so the server can tag them; staff can only open files tagged with their subject.
+    if (/^\d+$/.test(String(subjectId ?? ''))) form.append('subjectId', String(subjectId));
     files.forEach((f) => form.append('files', f));
     const fallbackTotal = files.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
 

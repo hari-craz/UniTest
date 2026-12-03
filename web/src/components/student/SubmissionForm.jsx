@@ -111,7 +111,7 @@ export default function SubmissionForm() {
     try {
       let images = [...existing];
       if (files.length) {
-        const uploaded = await studentApi.uploadFiles(files.slice(0, MAX_FILES), (percent, speed) => setProgress({ percent, speed }));
+        const uploaded = await studentApi.uploadFiles(files.slice(0, MAX_FILES), (percent, speed) => setProgress({ percent, speed }), subjectId);
         images = images.concat(uploaded);
       }
       setProgress({ percent: 100, speed: 0 });
