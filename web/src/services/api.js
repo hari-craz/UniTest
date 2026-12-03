@@ -5,3 +5,4 @@ export * from './http.js';
 export * from './authApi.js';
 export * from './studentApi.js';
 export * from './staffApi.js';
+export * from './adminApi.js';

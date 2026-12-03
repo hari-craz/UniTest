@@ -34,11 +34,11 @@ export default function RosterFilters({ roster, value, onChange, search = false,
         </div>
       )}
       <select className="select" aria-label="Department" value={value.stream} onChange={(e) => set({ stream: e.target.value })}>
-        <option value="all">Any department</option>
+        <option value="all">All depts</option>
         {streams.map((s) => <option key={s} value={s}>{s}</option>)}
       </select>
       <select className="select" aria-label="Section" value={value.section} onChange={(e) => set({ section: e.target.value })}>
-        <option value="all">Any section</option>
+        <option value="all">All sections</option>
         {sections.map((s) => <option key={s} value={s}>{s}</option>)}
       </select>
       {children}

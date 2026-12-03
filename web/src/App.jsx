@@ -26,6 +26,13 @@ const StaffRecords = lazy(() => import('./pages/staff/RecordsPage.jsx'));
 const StaffPpt = lazy(() => import('./pages/staff/PptPage.jsx'));
 const StaffMarks = lazy(() => import('./pages/staff/MarksPage.jsx'));
 const StaffGrade = lazy(() => import('./pages/staff/GradePage.jsx'));
+const AdminScope = lazy(() => import('./pages/admin/AdminScope.jsx'));
+const AdminOverview = lazy(() => import('./pages/admin/OverviewPage.jsx'));
+const AdminStaff = lazy(() => import('./pages/admin/StaffPage.jsx'));
+const AdminAssignments = lazy(() => import('./pages/admin/AssignmentsPage.jsx'));
+const AdminPasswords = lazy(() => import('./pages/admin/PasswordsPage.jsx'));
+const AdminRoles = lazy(() => import('./pages/admin/RolesPage.jsx'));
+const AdminOperations = lazy(() => import('./pages/admin/OperationsPage.jsx'));
 const NotFound = lazy(() => import('./pages/NotFound.jsx'));
 
 // Public sign-in pages: splash gate once per tab, and skip straight to the app if a session is still valid.
@@ -64,6 +71,16 @@ export default function App() {
               <Route path="ppt" element={<StaffPpt />} />
               <Route path="marks" element={<StaffMarks />} />
               <Route path="grade/:id" element={<StaffGrade />} />
+            </Route>
+          </Route>
+          <Route path="/admin" element={<RequireRole role="admin"><AppShell role="admin" /></RequireRole>}>
+            <Route element={<AdminScope />}>
+              <Route index element={<AdminOverview />} />
+              <Route path="staff" element={<AdminStaff />} />
+              <Route path="assignments" element={<AdminAssignments />} />
+              <Route path="passwords" element={<AdminPasswords />} />
+              <Route path="roles" element={<AdminRoles />} />
+              <Route path="operations" element={<AdminOperations />} />
             </Route>
           </Route>
           <Route path="*" element={<NotFound />} />
