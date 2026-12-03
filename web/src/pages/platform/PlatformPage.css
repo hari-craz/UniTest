@@ -1,0 +1,10 @@
+.plan-pick { width: auto; min-height: 40px; min-width: 120px; }
+.plan-num { width: 110px; min-height: 40px; }
+.plan-name { min-width: 140px; min-height: 40px; }
+.slug { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; color: var(--ink-2); }
+.create-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.section-gap { margin-top: 32px; }
+.slug { white-space: nowrap; }
+.org-actions { flex-wrap: nowrap; align-items: center; }
+.org-actions .btn { white-space: nowrap; }
+@media (max-width: 760px) { .org-actions { flex-wrap: wrap; } }

@@ -8,6 +8,7 @@ import AppShell from './components/layout/AppShell.jsx';
 import { RedirectIfSignedIn, RequireRole, RequireSplash } from './components/RouteGuards.jsx';
 
 const Splash = lazy(() => import('./pages/Splash.jsx'));
+const Landing = lazy(() => import('./pages/Landing.jsx'));
 const Login = lazy(() => import('./pages/Login.jsx'));
 const StudentLogin = lazy(() => import('./pages/StudentLogin.jsx'));
 const StaffLogin = lazy(() => import('./pages/StaffLogin.jsx'));
@@ -33,6 +34,7 @@ const AdminAssignments = lazy(() => import('./pages/admin/AssignmentsPage.jsx'))
 const AdminPasswords = lazy(() => import('./pages/admin/PasswordsPage.jsx'));
 const AdminRoles = lazy(() => import('./pages/admin/RolesPage.jsx'));
 const AdminOperations = lazy(() => import('./pages/admin/OperationsPage.jsx'));
+const PlatformPage = lazy(() => import('./pages/platform/PlatformPage.jsx'));
 const NotFound = lazy(() => import('./pages/NotFound.jsx'));
 
 // Public sign-in pages: splash gate once per tab, and skip straight to the app if a session is still valid.
@@ -46,6 +48,7 @@ export default function App() {
       <Suspense fallback={<PageFallback />}>
         <Routes>
           <Route path="/" element={<Splash />} />
+          <Route path="/landing" element={<Landing />} />
           <Route path="/login" element={gated(<Login />)} />
           <Route path="/login/student" element={gated(<StudentLogin />)} />
           <Route path="/login/staff" element={gated(<StaffLogin />)} />
@@ -82,6 +85,9 @@ export default function App() {
               <Route path="roles" element={<AdminRoles />} />
               <Route path="operations" element={<AdminOperations />} />
             </Route>
+          </Route>
+          <Route path="/platform" element={<RequireRole role="platform"><AppShell role="platform" /></RequireRole>}>
+            <Route index element={<PlatformPage />} />
           </Route>
           <Route path="*" element={<NotFound />} />
         </Routes>

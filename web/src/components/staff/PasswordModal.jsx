@@ -4,7 +4,7 @@ import Button from '../ui/Button.jsx';
 import PasswordField, { passwordStrength } from '../ui/PasswordField.jsx';
 
 /** Set a password (own account, or a student's). `onSubmit(password)` should throw on failure. */
-export default function PasswordModal({ open, title, intro, initial = '', strength = false, onSubmit, onClose }) {
+export default function PasswordModal({ open, title, intro, initial = '', strength = false, minLength = 6, onSubmit, onClose }) {
   const [value, setValue] = useState(initial);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -13,7 +13,7 @@ export default function PasswordModal({ open, title, intro, initial = '', streng
 
   const submit = async (e) => {
     e.preventDefault();
-    if (value.length < 6) { setError('Use at least 6 characters'); return; }
+    if (value.length < minLength) { setError(`Use at least ${minLength} characters`); return; }
     setBusy(true);
     try {
       await onSubmit(value);
