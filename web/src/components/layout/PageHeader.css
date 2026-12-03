@@ -1,0 +1,4 @@
+.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px 24px; flex-wrap: wrap; margin-bottom: 24px; }
+.page-title { font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.25rem); letter-spacing: -0.02em; }
+.page-sub { margin-top: 6px; }
+.page-actions { display: flex; gap: 8px; flex-wrap: wrap; }

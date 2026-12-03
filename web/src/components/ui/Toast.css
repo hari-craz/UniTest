@@ -1,0 +1,15 @@
+.toast-region { position: fixed; z-index: 1000; right: 16px; bottom: 16px; display: grid; gap: 8px; width: min(380px, calc(100vw - 32px)); pointer-events: none; }
+.toast {
+  pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; padding: 12px 12px 12px 14px;
+  background: var(--inverse-bg); color: var(--inverse-ink); border-radius: var(--r-2); box-shadow: var(--shadow-2);
+  animation: toast-in .28s var(--ease);
+}
+.toast .icon { flex: none; margin-top: 2px; }
+.toast-success .icon { color: #5FD3A8; }
+.toast-error .icon { color: #FF9C92; }
+.toast-info .icon { color: #9EC5FF; }
+.toast-msg { flex: 1; font-size: .92rem; line-height: 1.45; word-break: break-word; }
+.toast-x { display: grid; place-items: center; width: 28px; height: 28px; margin: -2px 0; background: transparent; border: 0; border-radius: 8px; color: inherit; opacity: .7; }
+.toast-x:hover { opacity: 1; background: rgba(255,255,255,.1); }
+@keyframes toast-in { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+@media (max-width: 600px) { .toast-region { right: 16px; left: 16px; width: auto; bottom: 80px; } }

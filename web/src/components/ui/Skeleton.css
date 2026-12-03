@@ -1,0 +1,10 @@
+.skeleton {
+  display: block; background: linear-gradient(90deg, var(--surface-2) 0%, var(--line) 50%, var(--surface-2) 100%);
+  background-size: 200% 100%; animation: skeleton-shimmer 1.4s linear infinite;
+}
+@keyframes skeleton-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.skeleton-text { display: grid; gap: 10px; }
+.skeleton-card { display: grid; gap: 16px; }
+.skeleton-rows { display: grid; gap: 0; }
+.skeleton-row { display: grid; gap: 16px; padding: 16px; border-bottom: 1px solid var(--line); }
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; background: var(--surface-2); } }

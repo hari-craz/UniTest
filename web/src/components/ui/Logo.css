@@ -1,0 +1,3 @@
+.logo { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); }
+.logo-word { font: 700 1.2rem/1 var(--font-head); letter-spacing: -0.02em; }
+.logo.on-dark { color: var(--inverse-ink); }

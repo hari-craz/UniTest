@@ -10,3 +10,7 @@
 
 # API dependencies installed at runtime/build time
 /api/node_modules/
+
+# React app
+/web/node_modules/
+/web/dist/

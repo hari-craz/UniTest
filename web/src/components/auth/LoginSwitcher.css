@@ -1,0 +1,4 @@
+.login-switch { display: flex; gap: 4px; padding: 4px; background: var(--surface-2); border-radius: var(--r-pill); justify-self: start; }
+.login-switch a, .login-switch .on { padding: 8px 14px; min-height: 36px; display: inline-flex; align-items: center; border-radius: var(--r-pill); font-size: .85rem; font-weight: 600; text-decoration: none; color: var(--muted); }
+.login-switch a:hover { color: var(--ink); }
+.login-switch .on { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-1); }

@@ -1,0 +1,10 @@
+.auth { min-height: 100dvh; display: flex; flex-direction: column; }
+.auth-top { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; }
+.auth-main { flex: 1; display: grid; place-content: center; justify-items: center; gap: 20px; padding: 24px 16px 64px; }
+.auth-card { width: min(440px, 100%); padding: 40px 32px; border-radius: var(--r-4); box-shadow: var(--shadow-2); display: grid; gap: 20px; }
+.auth-card.wide { width: min(560px, 100%); }
+.auth-title { font-size: clamp(1.75rem, 1.4rem + 1.2vw, 2.25rem); }
+.auth-sub { margin-top: -8px; }
+.auth-foot { text-align: center; font-size: .92rem; display: grid; gap: 4px; }
+.auth-foot a { font-weight: 600; }
+@media (max-width: 600px) { .auth-card { padding: 28px 20px; box-shadow: var(--shadow-1); } }

@@ -1,0 +1,8 @@
+.splash { min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
+.splash-core { display: grid; justify-items: center; gap: 12px; text-align: center; }
+.splash-core .eyebrow { margin-top: 12px; }
+.splash-brand { font-size: clamp(2rem, 6vw, 3.25rem); }
+.splash-bar { width: min(260px, 70vw); height: 6px; margin: 16px 0 4px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.splash-fill { display: block; height: 100%; width: 100%; border-radius: inherit; background: var(--accent); transform-origin: left; animation: splash-load 1.3s var(--ease) forwards; }
+@keyframes splash-load { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@media (prefers-reduced-motion: reduce) { .splash-fill { animation: none; } }

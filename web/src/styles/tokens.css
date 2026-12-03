@@ -1,0 +1,57 @@
+/* Design tokens. Change --accent* to re-brand the whole app. */
+:root {
+  --accent: #0E7C66;
+  --accent-strong: #0B6B57;
+  --accent-soft: #E3F5EE;
+  --accent-text: #0B6B57;
+  --on-accent: #FFFFFF;
+
+  --bg: #F7F7F5;
+  --surface: #FFFFFF;
+  --surface-2: #F0F0EC;
+  --ink: #16181D;
+  --ink-2: #4A4F5C;
+  --muted: #5C6170;
+  --line: #E4E4E0;
+  --line-strong: #D6D6D1;
+  --inverse-bg: #16181D;
+  --inverse-ink: #F2F2F0;
+
+  --success: #0B6B57;  --success-bg: #E3F5EE;
+  --warning: #8A4B00;  --warning-bg: #FFF1DE;
+  --danger: #A3271B;   --danger-bg: #FDE6E4;
+
+  --font-body: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-head: 'Space Grotesk Variable', 'Space Grotesk', var(--font-body);
+
+  --r-1: 10px; --r-2: 14px; --r-3: 18px; --r-4: 24px; --r-pill: 999px;
+  --s-1: 8px; --s-2: 16px; --s-3: 24px; --s-4: 32px; --s-5: 40px; --s-6: 48px; --s-8: 64px; --s-11: 88px;
+  --container: 1200px;
+  --shadow-1: 0 1px 2px rgba(22, 24, 29, 0.04), 0 8px 24px rgba(22, 24, 29, 0.05);
+  --shadow-2: 0 24px 60px rgba(22, 24, 29, 0.08);
+  --focus: 0 0 0 3px rgba(14, 124, 102, 0.35);
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --nav-h: 68px;
+  --sidebar-w: 256px;
+}
+
+[data-theme='dark'] {
+  --accent-text: #5FD3A8;
+  --accent-soft: rgba(95, 211, 168, 0.12);
+  --bg: #111216;
+  --surface: #1C1E24;
+  --surface-2: #24272F;
+  --ink: #F2F2F0;
+  --ink-2: #C7CAD3;
+  --muted: #A3A8B5;
+  --line: #2C2F37;
+  --line-strong: #3A3E49;
+  --inverse-bg: #0A0B0E;
+  --inverse-ink: #F2F2F0;
+  --success: #5FD3A8; --success-bg: rgba(95, 211, 168, 0.14);
+  --warning: #FFC27A; --warning-bg: rgba(255, 194, 122, 0.14);
+  --danger: #FF9C92;  --danger-bg: rgba(255, 156, 146, 0.14);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.25);
+  --shadow-2: 0 24px 60px rgba(0, 0, 0, 0.4);
+  color-scheme: dark;
+}
