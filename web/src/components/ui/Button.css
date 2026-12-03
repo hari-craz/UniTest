@@ -18,7 +18,7 @@
 .btn-danger { background: var(--danger-bg); color: var(--danger); border-color: transparent; }
 .btn-danger:hover:not(:disabled) { background: var(--danger); color: #fff; }
 .btn-inverse { background: #fff; color: #16181D; }
-.btn-inverse:hover:not(:disabled) { background: #E3F5EE; }
+.btn-inverse:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 12%, #fff); }
 .btn-spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: btn-spin .7s linear infinite; }
 @keyframes btn-spin { to { transform: rotate(360deg); } }
 

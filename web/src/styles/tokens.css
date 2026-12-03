@@ -5,6 +5,8 @@
   --accent-soft: #E3F5EE;
   --accent-text: #0B6B57;
   --on-accent: #FFFFFF;
+  --accent-on-dark: #5FD3A8; /* accent for always-dark surfaces (toasts, CTA band) */
+  --on-accent-dark: #0B2B22;
 
   --bg: #F7F7F5;
   --surface: #FFFFFF;

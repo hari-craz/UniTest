@@ -2482,6 +2482,12 @@ app.post('/superadmin/database/restore', requirePermission('database.restore'), 
       await deleteOrganizationData(client);
       await restoreTableRows(client, 'subjects', tables.subjects || []);
       await restoreTableRows(client, 'students', tables.students || []);
+      // File ownership lives in `uploads` (owner is SET NULL when students are deleted), so
+      // backups made since uploads were included put it back. Older backups leave it untouched.
+      if (Array.isArray(tables.uploads)) {
+        await client.query('DELETE FROM uploads');
+        await restoreTableRows(client, 'uploads', tables.uploads);
+      }
       await restoreTableRows(client, 'student_auth', tables.student_auth || []);
       await restoreTableRows(client, 'student_password_history', tables.student_password_history || []);
       await restoreTableRows(client, 'staff_subject_assignments', tables.staff_subject_assignments || []);

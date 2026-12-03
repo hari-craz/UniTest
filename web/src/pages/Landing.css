@@ -40,7 +40,7 @@ section[id] { scroll-margin-top: calc(var(--nav-h) + 8px); }
 .cta h2 { color: #F7F7F5; font-size: clamp(1.9rem, 4vw, 3rem); margin-bottom: 12px; }
 .cta p { color: #C7CAD3; font-size: 1.1rem; }
 .cta .hero-cta { justify-content: center; }
-.cta .cta-primary { background: #3FC39B; color: #0B2B22; }
+.cta .cta-primary { background: var(--accent-on-dark); color: var(--on-accent-dark); }
 .cta .cta-secondary { background: transparent; color: #F7F7F5; border-color: rgba(255, 255, 255, .35); }
 .cta .cta-secondary:hover { background: rgba(255, 255, 255, .08); }
 

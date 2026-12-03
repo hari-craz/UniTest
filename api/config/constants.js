@@ -37,6 +37,7 @@ const backupTables = [
   'subjects',
   'staff_accounts',
   'students',
+  'uploads',
   'student_auth',
   'student_password_history',
   'staff_subject_assignments',

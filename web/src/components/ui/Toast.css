@@ -5,7 +5,7 @@
   animation: toast-in .28s var(--ease);
 }
 .toast .icon { flex: none; margin-top: 2px; }
-.toast-success .icon { color: #5FD3A8; }
+.toast-success .icon { color: var(--accent-on-dark); }
 .toast-error .icon { color: #FF9C92; }
 .toast-info .icon { color: #9EC5FF; }
 .toast-msg { flex: 1; font-size: .92rem; line-height: 1.45; word-break: break-word; }
